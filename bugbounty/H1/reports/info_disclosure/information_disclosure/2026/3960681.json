@@ -1,0 +1,187 @@
+{
+  "id": 3960681,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC8zOTYwNjgx",
+  "url": "https://hackerone.com/reports/3960681",
+  "title": "Monero GUI Automatic Update Check Bypasses Configured SOCKS/Tor Proxy and Leaks User's Real IP Address",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "medium",
+  "readable_substate": "Resolved",
+  "created_at": "2026-08-22T04:23:12.068Z",
+  "submitted_at": "2026-08-22T04:23:12.531Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "hikmahhusnuzon",
+    "url": "/hikmahhusnuzon",
+    "profile_picture_urls": {
+      "small": "/assets/avatars/default-14ffa99f59cd01423c64904352cc130ffcb6a802eadfd11777a54485749e60f2.png"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 7731,
+    "url": "https://hackerone.com/monero",
+    "handle": "monero",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/007/731/55634f7fcd917725c7a5771cc6e7c9b4d5fe0c22_original.png/bcd838120b083f3e4634394be4e842b070658eb8ca2ee90ff88b1e7555d99fdf",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/007/731/55634f7fcd917725c7a5771cc6e7c9b4d5fe0c22_original.png/3c93eb467513f5b14156ff4fede2c4636f707fb236b4ad7f308d529c1dd0b660"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Monero",
+      "twitter_handle": "monero",
+      "website": "https://getmonero.org",
+      "about": " Monero: the secure, private, untraceable cryptocurrency"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-10-08T15:33:00.347Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-10-08T12:48:59.253Z",
+  "team_member_agreed_on_going_public_at": "2026-10-08T15:33:00.125Z",
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nmonero-gui lets a privacy-conscious user route all of the wallet's network traffic\nthrough a SOCKS5 proxy (e.g. a local Tor daemon) via **Settings → \"Connect through a\nproxy\" / SOCKS address**, or the `--socks5-proxy` CLI flag. Every network client in\nthe GUI is wired to honor that setting — the fiat-price fetcher, the `WalletManager`,\nthe wallet↔daemon connection, and even the update-*binary* `Downloader` all bind\n`proxyAddress: persistentSettings.getProxyAddress()`.\n\n**One sibling path does not.** The automatic update check (enabled by default; fired\non start-up and hourly) calls `Updater::fetchSignedHash()`, which constructs a bare\n`const Network network;` with **no proxy** and fetches\n`https://web.getmonero.org/downloads/hashes.txt` and `…/hashes.txt.sig` over a\n**direct clear-net connection**. `net::http::client::set_proxy(\"\")` explicitly installs\na `direct_connect{}` connector. When an update is available (i.e. whenever the user is\non a not-quite-latest version — the common case shortly after any release), this\ndiscloses the user's **real public IP address** to `web.getmonero.org` (and to any\non-path network observer), tagged by the Monero-specific request path, **defeating the\napp-level proxy/Tor anonymity the user explicitly configured**.\n\nThe project treats exactly this as a serious bug: its `NetworkAccessBlockingFactory`\nblack-holes *all* QML-layer network egress with the comment *\"[the] UI does not directly\ncause network requests for any reason. These are always a potentially deanonymizing\nbug.\"* The un-proxied epee request in `Updater` slips past both that QML blocker (it is\nan epee client, not a `QNetworkAccessManager`) and the user's SOCKS setting.\n\nConfirmed with a local, loopback-only PoC that drives the real `net::http::client`\nclass (see Steps To Reproduce): an empty proxy connects **directly** to the target,\nwhile a configured SOCKS proxy routes through the proxy.\n\n## Releases Affected\n\n- monero-project/monero-gui, `master` @ `ed9ea9c3c897b0d2bfd9e1b18ffbb2ea15dda41a`\n  (current tip, 2026-08-06), all desktop platforms.\n- Present since commit `ea25b71c` (\"updater: fetch signed hashes from getmonero.org,\n  verify downloads\"), which introduced the getmonero.org HTTP hash-fetch. The proxy\n  plumbing was subsequently added to the other network paths (fiat, wallet, downloader)\n  but never to `Updater`.\n\n## Steps To Reproduce\n\n## A. Confirm the code path (source)\n\n1. `Updater::fetchSignedHash` uses a proxy-less `Network` (`src/qt/updater.cpp:57-59`).\n2. An empty proxy string makes the epee client take the `direct_connect{}` branch\n   (`monero/src/net/http.cpp:42-45`).\n3. Every sibling network client is constructed from a non-empty `getProxyAddress()`\n   (see Supporting Material) and therefore takes the `socks::connector` branch.\n4. The check runs by default: `checkForUpdates` defaults `true` (`main.qml:1518`);\n   `updatesTimer` is `triggeredOnStart` + hourly and its `running` condition never\n   consults the proxy setting (`main.qml:2294-2301`).\n\n## B. Dynamic validation (local, loopback only — getmonero.org is never contacted)\n\n`poc_proxy_bypass.cpp` links the **real** `net::http::client` (the exact class the GUI\n`Network` uses) and calls `set_proxy()` + `invoke()` against a local target. Two local\nlisteners stand in for the SOCKS proxy (`127.0.0.1:9999`) and for getmonero.org\n(`127.0.0.1:8888`).\n\nBuild (against the monero-gui `monero` submodule + Boost/OpenSSL):\n\n```\ng++ -std=c++17 poc_proxy_bypass.cpp \\\n    monero/src/net/{http,socks,socks_connect,parse,error,i2p_address,tor_address}.cpp \\\n    monero/src/common/error.cpp \\\n    monero/contrib/epee/src/{net_helper,byte_stream,byte_slice,buffer,portable_storage,\\\n      parserse_base_utils,abstract_http_client,http_auth,http_base,net_ssl,connection_basic,\\\n      network_throttle,network_throttle-detail,mlog,string_tools,net_parse_helpers,\\\n      net_utils_base,wipeable_string,mlocker,misc_language,hex,int-util,file_io_utils}.cpp \\\n    memwipe.o external/easylogging++/easylogging++.cc \\\n    -I contrib/epee/include -I src -I external/easylogging++ \\\n    -lboost_thread -lboost_chrono -lboost_filesystem -lboost_regex -lssl -lcrypto -lpthread -o poc\n```\n\nRun (start the two local listeners first):\n\n```\n./poc \"\"                127.0.0.1 8888   # Updater-style: empty proxy\n./poc \"127.0.0.1:9999\"  127.0.0.1 8888   # sibling-style: SOCKS proxy set\n```\n\nObserved (from the listeners):\n\n```\n### TEST1 empty-proxy (Updater-style) ###\n[harness] proxy='' target=127.0.0.1:8888 -> invoking\n[TARGET-getmonero-standin] CONNECTION from ('127.0.0.1', 46080) on port 8888   <-- DIRECT to target\n\n### TEST2 socks-proxy 127.0.0.1:9999 (sibling-style) ###\n[harness] proxy='127.0.0.1:9999' target=127.0.0.1:8888 -> invoking\n[SOCKS-proxy] CONNECTION from ('127.0.0.1', 46092) on port 9999                 <-- routed via SOCKS; never direct to :8888\n```\n\nTEST1 (the `Updater` configuration) connects **directly** to the getmonero.org\nstand-in, proving the proxy is bypassed; TEST2 (every sibling client's configuration)\nconnects only to the SOCKS proxy. No traffic was ever sent to a non-loopback host.\n\n## Supporting Material/References\n\n- `src/qt/updater.cpp:49-73` — `Updater::fetchSignedHash`: `const Network network;`\n  (empty proxy) fetching `web.getmonero.org/downloads/hashes.txt` and `.sig`.\n- `src/qt/network.cpp:97-101,186-194` — `Network` default ctor (empty `m_proxyAddress`)\n  and `newClient()` → `set_proxy(m_proxyAddress)`.\n- `monero/src/net/http.cpp:40-65` — `net::http::client::set_proxy`: `address.empty()`\n  ⇒ `set_connector(epee::net_utils::direct_connect{})` (direct); else `socks::connector`.\n- `monero/contrib/epee/include/net/net_helper.h:64-68,107` — `direct_connect` is a plain\n  `boost::asio` TCP connect, and is also the default connector.\n- `src/qt/updater.h:35-64` — `Updater` has no proxy member.\n- `src/libwalletqt/WalletManager.cpp` (checkUpdatesAsync) — `Updater().fetchSignedHash(...)`\n  is constructed inline with no proxy.\n- Sibling clients that *do* apply the proxy:\n  - `main.qml:2497-2500` fiat-price `network` → `proxyAddress: getProxyAddress()`\n  - `main.qml:2502-2505` `walletManager` → `proxyAddress: getProxyAddress()`\n  - `main.qml:367` wallet daemon conn → `currentWallet.proxyAddress = Qt.binding(getWalletProxyAddress)`\n  - `components/UpdateDialog.qml:202` update-binary `downloader` → `proxyAddress: getProxyAddress()`\n- `main.qml:1518` `checkForUpdates` defaults `true`; `main.qml:2294-2301` `updatesTimer`\n  (hourly, `triggeredOnStart`, independent of proxy).\n- `main.qml:1530-1539` `getProxyAddress()` returns the real SOCKS address when enabled;\n  `pages/settings/SettingsLayout.qml:272-295` the user-facing proxy toggle/address.\n- `src/qt/NetworkAccessBlockingFactory.h:33-58` — project intent: all UI-originated\n  network requests are \"potentially deanonymizing\" and are blocked.\n- PoC: `poc_proxy_bypass.cpp`, `validation_output.txt` (attached).\n\n## Root Cause\n\n`Updater::fetchSignedHash` (`src/qt/updater.cpp`):\n\n```cpp\nconst Network network;                                   // m_proxyAddress == \"\"  (no proxy)\nstd::string hashesTxt    = network.get(hashesTxtUrl);    // https://web.getmonero.org/downloads/hashes.txt\nstd::string hashesTxtSig = network.get(hashesTxtSigUrl); // …/hashes.txt.sig\n```\n\n`Network::newClient` (`src/qt/network.cpp`) forwards that empty string:\n\n```cpp\nstd::shared_ptr<abstract_http_client> Network::newClient() const {\n    std::shared_ptr<abstract_http_client> client(new net::http::client());\n    if (!client->set_proxy(m_proxyAddress.toStdString()))   // \"\" here\n        throw std::runtime_error(\"failed to set proxy address\");\n    return client;\n}\n```\n\nand `net::http::client::set_proxy` (`monero/src/net/http.cpp`) turns an empty string\ninto a **direct** connector — this branch is the leak:\n\n```cpp\nbool client::set_proxy(const std::string &address) {\n    if (address.empty())\n        set_connector(epee::net_utils::direct_connect{});   // <-- direct TCP egress of real IP\n    else\n        set_connector(net::socks::connector{ ... });        // <-- routed via SOCKS\n    disconnect();\n    return true;\n}\n```\n\nThe deviation: every other GUI network client is created from a non-empty\n`getProxyAddress()` (see Supporting Material) and so takes the `socks::connector`\nbranch; `Updater` alone takes `direct_connect{}`. The update *binary* is downloaded via\nthe proxy, but the update *hash* that authorizes it is fetched in the clear — an\nasymmetry that marks this as an oversight rather than a deliberate policy.\n\n## Suggested remediation / patch\n\nGive `Updater` a proxy and thread the app's `getProxyAddress()` into it, exactly as the\n`Downloader` already does:\n\n```diff\n--- a/src/qt/updater.h\n+++ b/src/qt/updater.h\n@@\n-    Updater();\n+    explicit Updater(QString proxyAddress = {});\n@@\n private:\n+    QString m_proxyAddress;\n     std::vector<openpgp::public_key_block> m_maintainers;\n--- a/src/qt/updater.cpp\n+++ b/src/qt/updater.cpp\n@@ Updater::fetchSignedHash\n-    const Network network;\n+    Network network;\n+    network.setProperty(\"proxyAddress\", m_proxyAddress);   // Network exposes proxyAddress as a Q_PROPERTY\n```\n\nand construct it with the live proxy in `WalletManager::checkUpdatesAsync`:\n\n```diff\n-    const QString signedHash = Updater().fetchSignedHash(binaryFilename, hashFromDns, signers).toHex();\n+    const QString signedHash = Updater(proxyAddress()).fetchSignedHash(binaryFilename, hashFromDns, signers).toHex();\n```\n\nAlternatively, skip the entire update check while the proxy is enabled-but-unapplied,\nor surface an explicit warning.\n\n## Why this may be downgraded / a false positive\n\n- Users who torify at the OS/network level (Tails uses system Tor; Whonix; a\n  transparent-proxy gateway) are **not** affected — the direct socket is still caught by\n  system routing. The leak specifically affects users relying on monero-gui's *in-app*\n  SOCKS setting without system-level torification.\n- The DNS portion of the update check (`Monero::WalletManager::checkUpdates`, in monero\n  core, not the GUI) may already leak similar metadata to the resolver; this report is\n  scoped to the GUI's clear-net HTTP fetch, which is clearly attributable to monero-gui.\n- Should be checked against prior monero-gui privacy reports for duplicates before filing.\n\n## AI assistance disclosure\n\nFound with AI assistance (Claude) for source navigation, analysis, and PoC authoring.\nEvery file:line claim was verified by reading the source at monero-gui `ed9ea9c3c8`\n(and its `monero` submodule), and the leak was **dynamically confirmed locally** by\ncompiling and running the real `net::http::client` against loopback listeners\n(`poc_proxy_bypass.cpp` / `validation_output.txt`); no request was ever sent to\n`web.getmonero.org` or any external host.\n\n## Impact\n\nUn-proxied clear-net egress that **defeats the wallet's own app-level anonymity\ncontrol**. A user who configures monero-gui's SOCKS/Tor proxy specifically to hide that\nthey run Monero still has their real IP address disclosed to `web.getmonero.org`\n(Monero project infrastructure / CDN) and to any on-path observer, on start-up and\nhourly, whenever an update is available. The request path (`/downloads/hashes.txt`) is\nMonero-specific, so it doubles as an identifier that the IP runs the Monero GUI. This is\na privacy / deanonymization leak — the class the project's own\n`NetworkAccessBlockingFactory` exists to prevent — not a memory-safety or fund-loss bug.\nBecause the fetched hashes are still PGP-verified (dual maintainer) and DNS-cross-checked\nafterward, a network attacker on this connection can only **observe** (leak) or **drop**\n(DoS the update check), not forge an update. Realistic severity: **Low–Medium**\n(metadata/anonymity), conditioned on update-available + in-app-proxy-enabled + default\nupdate check.",
+  "weakness": {
+    "id": 18,
+    "name": "Information Disclosure"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 6525865,
+      "file_name": "recording-1787372319881.webm",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/duyw313ua8wo4a00bxkmnysy6cqy?response-content-disposition=attachment%3B%20filename%3D%22recording-1787372319881.webm%22%3B%20filename%2A%3DUTF-8%27%27recording-1787372319881.webm&response-content-type=video%2Fwebm&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=c98d72bb9c3e306bfcae8185dd5f80947b52e02ef12c5e21ebe91375eedc0ea2",
+      "file_size": 3825797,
+      "type": "video/webm",
+      "moderated": null
+    },
+    {
+      "id": 6525881,
+      "file_name": "poc_proxy_bypass.cpp",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/905l19j7dhrfd88yi1sroa6nme18?response-content-disposition=attachment%3B%20filename%3D%22poc_proxy_bypass.cpp%22%3B%20filename%2A%3DUTF-8%27%27poc_proxy_bypass.cpp&response-content-type=text%2Fx-c%2B%2Bsrc&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=e6824e439f7a575f09cdbb8f21038f6da69e351cfa0828eed0fa19663f13a8c9",
+      "file_size": 1439,
+      "type": "text/x-c++src",
+      "moderated": null
+    },
+    {
+      "id": 6525882,
+      "file_name": "listeners.log",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/4xigxdhtyzsmu79n8o7nm81qkorm?response-content-disposition=attachment%3B%20filename%3D%22listeners.log%22%3B%20filename%2A%3DUTF-8%27%27listeners.log&response-content-type=text%2Fx-log&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=9d3adc99ffce4593c2cd722f1175fdcdbb22a318e87de8857daa55b668f671ca",
+      "file_size": 141,
+      "type": "text/x-log",
+      "moderated": null
+    },
+    {
+      "id": 6525883,
+      "file_name": "validation_output.txt",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/mofs1u2r9jd9e5mtq373dwikc5c0?response-content-disposition=attachment%3B%20filename%3D%22validation_output.txt%22%3B%20filename%2A%3DUTF-8%27%27validation_output.txt&response-content-type=text%2Fplain&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=d049bb83f0472d4df152408383518719bba2c3eea10dde9bd128b83643ed5efa",
+      "file_size": 945,
+      "type": "text/plain",
+      "moderated": null
+    },
+    {
+      "id": 6525885,
+      "file_name": "listener.py",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/hyhely9bdqjutlze917rl2hj4wgo?response-content-disposition=attachment%3B%20filename%3D%22listener.py%22%3B%20filename%2A%3DUTF-8%27%27listener.py&response-content-type=text%2Fx-python-script&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=d969fa09cb8b5d28725eaacd54649a9ef18df74b35249a4072ab674040f6af45",
+      "file_size": 579,
+      "type": "text/x-python-script",
+      "moderated": null
+    },
+    {
+      "id": 6525886,
+      "file_name": "run_test.sh",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/lo5nuvw06yc0erke2pgc7rydrb1w?response-content-disposition=attachment%3B%20filename%3D%22run_test.sh%22%3B%20filename%2A%3DUTF-8%27%27run_test.sh&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=4f234b0dd2f551dc67eb826b275d6dc3aa4b1a86f09fe68b0268ced9fe973eab",
+      "file_size": 728,
+      "type": "application/x-sh",
+      "moderated": null
+    },
+    {
+      "id": 6525887,
+      "file_name": "result.txt",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/5bla59n800h14qo4pcyf0rbyobt7?response-content-disposition=attachment%3B%20filename%3D%22result.txt%22%3B%20filename%2A%3DUTF-8%27%27result.txt&response-content-type=text%2Fplain&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=d552c87dc41f989aae761b214d5504fb555bc789838e56ba9d3d54a12e420b16",
+      "file_size": 275,
+      "type": "text/plain",
+      "moderated": null
+    },
+    {
+      "id": 6525888,
+      "file_name": "poc",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/k3nujm84p32tobw6w8kvh9th1cui?response-content-disposition=attachment%3B%20filename%3D%22poc%22%3B%20filename%2A%3DUTF-8%27%27poc&response-content-type=application%2Fx-elf&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7TNOLINQ%2F20261130%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261130T105457Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJHMEUCIQCpOji%2FBb4mJWM0N%2BfY%2BEbhaIN6qM8wkbI5o%2FKyUBSLPQIgRdm3TaY3w0SDCfxqcoMRs26N6U2B8pN%2BySVe9rg3ITwqsQUIGRADGgwwMTM2MTkyNzQ4NDkiDIobuCKR1XSL0UhcGyqOBc32fu0KiW8u1JU75zIBLS3SSPWebjUbSQCuTYh8KcwOx4%2FOaB%2FHroW6fN%2FmQaiS1ILJ%2FqAg4ibQHWJmK%2FMbG8WPPg7t4QIpPtoHjHXNqyn7TaBH%2FxOWOJzOSLTTLBcsQ7ZEYahflOyR6Mhesl%2BCW5YH8fXpdb6dmb0LyAoJlEzDvtfWBe3HHct3otGPZFBePzY3F6rZ7Z6yT9m3DSY75dUH%2BilPQsigbJokKa%2BAYWjFQv7Kbs5EQD5JNOEGDqSlEMLRiHq7800p%2FzYA7NC78XS6kM7TcpYvDslfCkhOQj4b9L9Nr1DD6O2leuDhFdnOKih756Svx5Yw4wt1bXnfnhb%2F2%2FcASDCAgp0noR%2Fa%2F%2BUiJr%2BF05VKV%2BPPBjFuhLx0%2FPyt3Z60IL6c4qvPyp%2FQwHAQS07r4eElwxfr4QPQOl37AVM3s71xooGyjpjuYwCcAcbm8CI37akg3SY4xqmNo7%2BM8I75s%2FYHN6gZb3X%2Bck3Az1TkQQI5p5SDLgEIzwAiRpJldEJFmfmYiYMfyO4BaOK3FjRA7CqDWUMSpMQB8MruZ8eiDlU45%2F2Zigc3TmCuldNNezjWQmIqUaOCNpOviA8HVuRz%2Ftibwc5Gea6fkEYP6lq1QIjmYtekENfDl6mYa%2BD%2FrguBLkioHlLzA7at7tFKtX1avcA2kmfyn%2BXYi%2FI%2FeaXCZ1GTZJFC3KYVBwSJaX%2FrqW2XCWh7xPdzesRNwRPpFQCEtiBBj4qy%2FpJv2i52FWE0lZCxWsQ4I%2FWwQgZ9%2FmkxnjWboDLJZQJ%2BqL86dPneXd2IaY6nybpF6zS9dpgT0PjBIYnXLE75KU8%2FVK%2Bjs7pdWqcxChOfoHMVZnbVMUf%2FcDF%2BVGST1zBpvfnV8DDP47TYBjqxAf0w3SGlsDW%2B2h5e4HZeAdL9O9ckbzfd5bVmkxDqUAXjpbhZbnRAooYRE5%2BcaiVqTiNASrdbAOzprwDLymIwKuLZalkiECKcoUzLxLWaOn6g7pK92c0hoVCt4EUsv5D7ZFKYHXVZt%2FHqx4LCbr4O7uJTPhF4%2FP2WUK%2FSZp6Ttltwe%2Fdq8N%2F%2FYOeQM4%2F7vMMSaBZf%2BTbedZdpExPhgGcfdsOtOpUbqX0WR00VuAx9fp964g%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=bb0ba6e43cf1d26cf274f8db6502a9e1a68e221840ba8b0675a252cae30da32a",
+      "file_size": 7874592,
+      "type": "application/x-elf",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-11-07T12:48:59.386Z",
+  "allow_singular_disclosure_after": -1980358.465597444,
+  "singular_disclosure_allowed": true,
+  "vote_count": 1,
+  "voters": [
+    "sushirza"
+  ],
+  "severity": {
+    "rating": "medium",
+    "score": 4.3,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "none",
+      "user_interaction": "required",
+      "scope": "unchanged",
+      "confidentiality": "low",
+      "integrity": "none",
+      "availability": "none"
+    }
+  },
+  "structured_scope": null,
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
