@@ -1,0 +1,122 @@
+{
+  "id": 4089063,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MDg5MDYz",
+  "url": "https://hackerone.com/reports/4089063",
+  "title": "Dot-segment request canonicalization crosses cache route identity",
+  "state": "Closed",
+  "substate": "not-applicable",
+  "severity_rating": "medium",
+  "readable_substate": "N/A",
+  "created_at": "2026-10-05T20:23:36.721Z",
+  "submitted_at": "2026-10-05T20:23:36.874Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "4drez",
+    "url": "/4drez",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/txoxn8zj2jdu8jwhbf6bufdd80js/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 23,
+    "url": "https://hackerone.com/django",
+    "handle": "django",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/000/023/b457fd4bd71786ab14973cc3d53f9faf4d6c38ea_original.png/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/000/023/b457fd4bd71786ab14973cc3d53f9faf4d6c38ea_original.png/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "paused",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Django",
+      "twitter_handle": null,
+      "website": "",
+      "about": ""
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": true,
+  "disclosed_at": "2026-12-02T13:28:16.265Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-19T11:14:12.324Z",
+  "team_member_agreed_on_going_public_at": "2026-12-02T13:28:16.051Z",
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "Summary\n\nDjango's per-site page cache can assign one cache identity to two different\nrequest representations. When an HTTP ingress preserves dot segments, an\nunauthenticated request such as `/trap/../victim/` is routed by Django to a\nsource route matching `trap/<path:remainder>/`, while Django's cache-key path is\ncanonicalized to `/victim/` by `HttpRequest.build_absolute_uri()`. A later\nrequest for `/victim/` can therefore receive the source response and headers\nfrom the cache before Django resolves or calls the destination view.\n\nThis was reproduced on current Django HEAD\n`a461af8ce48762d7ec602260aaff81014ddccbcb` (6.2.dev), and independently on\nthe 5.2.18, 6.0.9, and 6.1.2 snapshots. LocMemCache and FileBasedCache show\nthe same logical collision; Gunicorn WSGI, Gunicorn's ASGI worker, and a\nCaddy-to-ASGI setup preserved the raw path in the tested configurations.\n\nValidated CVSS v4.0 Base: **6.3 Medium**\n\n`CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:L/SC:N/SI:N/SA:N`\n\nThe score is conditional on a per-site shared page cache, a cacheable source\nand destination route, and an ingress that forwards dot segments. The proof\nshows response-integrity and temporary availability impact. It does not show\narbitrary attacker-authored content, private-data disclosure, authentication\nbypass, credential theft, reset-token disclosure, or a Critical impact.\n\nMetric rationale: `AV:N` because the raw request target is sent remotely;\n`AC:L` because the collision is deterministic after identifying the route\npair; `AT:P` because page caching, a cacheable route pair, and dot-segment\npreservation by ingress are required; `PR:N` and `UI:N` because the seed is\nunauthenticated and needs no victim action; `VC:N` because no private response\nwas disclosed; `VI:L` because a different public response and headers replace\nthe destination representation; `VA:L` because the destination can be\ntemporarily unavailable or unusable for the cache lifetime; and\n`SC:N/ SI:N/ SA:N` because no subsequent-system confidentiality, integrity, or\navailability impact was demonstrated.\n\n## Root cause\n\nThe request and cache layers use different URL representations. For a request\nwithout an explicit `location`, `HttpRequest.build_absolute_uri()` constructs a\nURL from `get_full_path()` and calls `urljoin()` when the path contains `.` or\n`..`; the join removes the dot segment. `django.utils.cache` hashes that\ncanonical absolute URI for both the page key and the Vary-header registry.\nThe URL resolver, however, matches the server-provided path as supplied and\ndoes not canonicalize dot segments first. `FetchFromCacheMiddleware` runs in\nthe request phase and returns a cache hit before `_get_response()` resolves a\nURL or invokes its view.\n\nThus the wire target `/trap/../victim/` can execute `trap_view`, but its 200\nresponse is stored under the cache identity for `/victim/`. A clean\n`/victim/` request then hits that entry and never reaches `victim_view`.\nThe backend is not the source of the mismatch: Django generates the colliding\nlogical key before handing it to LocMemCache, FileBasedCache, or another\ncache adapter.\n\n## Steps to reproduce\n\nExtract `poc.zip`, enter its directory, and use the fixed local marker routes.\nThe commands do not contact an external target.\n\n1. Create the pinned environment:\n  \n  ```sh\n  python3 -m venv .venv\n  . .venv/bin/activate\n  python -m pip install -r requirements.txt\n  ```\n  \n2. Run the independent P2 proof with the in-memory cache:\n  \n  ```sh\n  PYTHONPATH=. python probe_cache_collision.py LocMemCache\n  ```\n  \n  Expected fields include:\n  \n  ```text\n  attacker_target=/trap/../victim/      attacker_resolves_to=trap_view\n  victim_target=/victim/                victim_resolves_to=victim_view\n  victim_response.body=TRAP-SOURCE      victim_response.age=0\n  view_calls_after_both: trap=1, victim=0\n  ```\n  \n  The `victim_response` is the cached source response, even though the\n  destination route was not called. Run the same command with\n  `FileBasedCache` to confirm that the backend does not change the result.\n  Run it with `DummyCache` as a negative control: the destination returns\n  `VICTIM-DESTINATION` and `victim` is called.\n  \n3. Run the P3 WSGI proof (optional, but demonstrates a real HTTP server):\n  \n  ```sh\n  PYTHONPATH=. gunicorn --workers=1 \\\n  --bind=127.0.0.1:8776 --access-logfile=- --error-logfile=- server_wsgi:application\n  ```\n  \n  In a second shell, use `--path-as-is` on the poisoning request:\n  \n  ```sh\n  curl --path-as-is -sS -D - -H 'Host: testserver' \\\n    --output - 'http://127.0.0.1:8776/trap/../victim/'\n  curl -sS -D - -H 'Host: testserver' \\\n    --output - 'http://127.0.0.1:8776/victim/'\n  ```\n  \n  Both responses are 200. The first contains `TRAP-SOURCE` and\n  `X-Route-Source: trap`; the second contains the same body/header and\n  `Age: 0`. Stop the local server after the two requests. Ordinary clients\n  may normalize dot segments before sending them, which is why\n  `--path-as-is` is required.\n  \n4. Negative controls:\n  \n  - `/trap/./victim/` canonicalizes to `/trap/victim/` and does not collide\n    with `/victim/`.\n  - A HEAD-seeded entry does not poison a later GET; GET poisoning reaches a\n    later HEAD because the cache middleware checks the GET key first.\n  - With no retained cache (`DummyCache`), the destination view executes.\n\nThe evidence archive contains the saved WSGI/ASGI/Caddy runs and all controls.\n\n## Affected files (lines/symbols current at validated commit)\n\n- `django/http/request.py:263-300`, `HttpRequest.build_absolute_uri()` —\n  builds the base from `get_full_path()` and uses `urljoin()` for dot-segment\n  paths, producing the canonical URI used below.\n- `django/utils/cache.py:354-381`, `_generate_cache_key()` and\n  `_generate_cache_header_key()` — hashes `request.build_absolute_uri()` for\n  page and Vary-header keys.\n- `django/utils/cache.py:384-444`, `get_cache_key()` and `learn_cache_key()` —\n  reads/writes the header registry and page key before view execution.\n- `django/middleware/cache.py:90-146`, `UpdateCacheMiddleware.process_response()` —\n  stores eligible 200 responses under the generated key.\n- `django/middleware/cache.py:169-207`,\n  `FetchFromCacheMiddleware.process_request()` — returns a GET/HEAD hit before\n  URL resolution and view execution.\n- `django/core/handlers/base.py:176-200`, `BaseHandler._get_response()` —\n  resolves and invokes a view only after request-phase middleware returns no\n  response.\n- `django/urls/resolvers.py:472-486`, `URLPattern.resolve()` — matches the\n  supplied path representation without first resolving dot segments.\n- `django/core/handlers/wsgi.py:120-124`, `WSGIHandler.__call__()` and\n  `django/core/handlers/asgi.py:49-64`, `ASGIRequest.__init__()` — accept the\n  server-provided WSGI/ASGI path representation.\n\nThe auth-target chain also checked, but did not turn this into a credential or\nCritical issue: `django/contrib/auth/views.py:73-76` (`LoginView.never_cache`),\n`django/contrib/admin/sites.py:230-256,410-412` (`admin_view()` and\n`AdminSite.login`), `django/middleware/csrf.py:255-271`,\n`django/contrib/sessions/middleware.py:47-83`, and\n`django/middleware/cache.py:99-115`.\n\n## Affected repositories\n\n- **Repository:** `django/django`\n- **Validated commit:** `a461af8ce48762d7ec602260aaff81014ddccbcb`\n- **Independently tested snapshots:**\n  - Django 5.2.18 — `f59aef2ee9b5c988fd4179d8f2835030bd76297c`\n  - Django 6.0.9 — `74d000ca2098262273cece4d331eb99849335a4d`\n  - Django 6.1.2 — `25872ef34ee19f49887509138218fc08320f526c`\n- **Servers tested:** Gunicorn 26.2.0 WSGI; Gunicorn 26.2.0 ASGI worker;\n  Caddy 2 reverse proxy to the ASGI worker.\n- **Cache backends tested:** LocMemCache, FileBasedCache, and DummyCache\n  negative control.\n\nThis is a Django framework behavior. The exact exposure remains deployment and\nURL-pattern dependent: the ingress must preserve the raw dot segments and the\nsite must have both page-cache middleware and a cacheable route pair.\n\n## Impact\n\nImpact\n\nAn unauthenticated remote requester can seed a canonical cache key with the\nresponse and headers of a different route. For the reproduced public marker\nroutes, the canonical destination serves the wrong body and header until\ncache expiry, and a destination view is skipped. The effect is therefore a\ncross-route response-integrity violation and temporary availability/disruption\nof the canonical route. GET poisoning also reaches a subsequent HEAD request;\nHEAD poisoning does not reach GET because the method remains part of the key.\n\nThe source body in the proof is fixed public application output. No arbitrary\nattacker-controlled HTML or header was demonstrated. Built-in login/admin\npages can be replaced before their `never_cache` wrappers run in the tested\nchain, but the replacement still requires a cacheable source route and does\nnot bypass POST CSRF/authentication or disclose a reset token. No private\nresponse, session cookie, password, or credential was exposed.\n\n## Real-world impact\n\nA directly exposed Gunicorn deployment, or a reverse-proxy configuration that\nforwards the client-form request target unchanged, can meet the ingress\nprecondition. Other proxies may normalize or reject dot segments; that must\nbe checked for the deployed configuration. The practical consequence is a\ntemporary, globally shared wrong page or response header for a cacheable public\nURL, including possible login-page defacement/denial when a suitable public\nsource route exists. The cache lifetime and route set determine duration and\nscope.\n\nApplications that return attacker-authored unsafe markup, secrets, or\nsecurity-sensitive headers from a cacheable source route would add an\napplication-owned sink and require a separate assessment; those impacts are\nnot claimed here. The safe fingerprint is to use disposable public marker\nroutes only and verify that a dot-segment request stores the source marker\nunder a canonical unrelated marker URL. Never probe production auth, payment,\nhealth, or third-party routes.",
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [],
+  "allow_singular_disclosure_at": null,
+  "vote_count": 7,
+  "voters": [
+    "4drez",
+    "2026",
+    "prox674",
+    "dogeshark",
+    "ennxvv98",
+    "26pinheiroconectar",
+    "brhacks"
+  ],
+  "severity": {
+    "rating": "medium",
+    "score": 6.5,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "none",
+      "user_interaction": "none",
+      "scope": "unchanged",
+      "confidentiality": "none",
+      "integrity": "low",
+      "availability": "low"
+    }
+  },
+  "structured_scope": null,
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
