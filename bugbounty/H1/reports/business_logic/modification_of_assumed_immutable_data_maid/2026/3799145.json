@@ -1,0 +1,134 @@
+{
+  "id": 3799145,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC8zNzk5MTQ1",
+  "url": "https://hackerone.com/reports/3799145",
+  "title": "JSON.parse() silently returns wrong object keys; one parse corrupts later parses in the same isolate",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "medium",
+  "readable_substate": "Resolved",
+  "created_at": "2026-06-12T22:19:33.379Z",
+  "submitted_at": "2026-06-12T22:19:34.757Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "3zrv",
+    "url": "/3zrv",
+    "profile_picture_urls": {
+      "small": "/assets/avatars/default-14ffa99f59cd01423c64904352cc130ffcb6a802eadfd11777a54485749e60f2.png"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": false,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 22984,
+    "url": "https://hackerone.com/nodejs",
+    "handle": "nodejs",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/022/984/e600648ace4a8553247bce967d461a030aa81d49_original.png/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/022/984/e600648ace4a8553247bce967d461a030aa81d49_original.png/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Node.js",
+      "twitter_handle": "nodejs",
+      "website": "https://nodejs.org",
+      "about": "The Node.js JavaScript Runtime"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-03T16:56:07.730Z",
+  "bug_reporter_agreed_on_going_public_at": null,
+  "team_member_agreed_on_going_public_at": "2026-11-03T16:56:03.553Z",
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "`JSON.parse()` in the V8 engine bundled with current Node.js can return an object whose property **keys differ from the input string**, with no exception thrown. Because the underlying V8 hidden-class transitions are cached **process-globally**, one request's `JSON.parse()` permanently corrupts the keys parsed by **later, unrelated `JSON.parse()` calls** in the same isolate. Beyond returning a wrong key, the defect can silently **destroy a property** (key count drops) and **bypass a key-name sanitizer**. This is a loss of data integrity through the correct use of a public, documented, stable, ECMAScript-specified API.\n\nA regression in V8 ≥ 13.6 (Node.js ≥ 24) makes the JSON parser's \"fast iterable keys\" optimization match a hidden-class transition using the wrong bytes for any key that contains a backslash escape. In `JsonParser::GetKeyChars` the key is built as `Vector(chars_ + key.start(), key.length())`, where `key.start()` points at the **raw (undecoded)** source but `key.length()` is the **decoded** length. For escaped keys these disagree, so the subsequent transition comparison (`ExpectedTransition(key_chars)` → `String::IsEqualTo`) runs over the wrong bytes: every single-character escape (`\\t`, `\\n`, `\\f`, `\\r`, `\\b`, and any `\\uXXXX`) collapses to the single byte `[0x5C]` and matches a previously-seen `\"\\\\\"` (backslash) key, so the parsed object adopts that key instead of the real one. Because the transition tree is global to the isolate, an object parsed by one request can rewrite the keys produced for a later, unrelated request. The application correctly uses `JSON.parse()` and reasonably assumes the parsed object faithfully and immutably reflects its input; the corruption violates that assumption, hence CWE-471 (Modification of Assumed-Immutable Data).\n\n**Affected versions:** Node.js 24.x (V8 13.6, Active LTS), 25.x (V8 14.1), 26.x (V8 14.x, Current). **Not affected:** Node.js 20.x, 22.x (V8 ≤ 12.4). Confirmed broken on 24.13.1 / 24.16.0 and a tip-of-tree build (V8 14.6.202.34-node.20); confirmed correct on 22.17.1. There is **no runtime mitigation**, no flag disables the buggy JSON *parse* optimization (only `--json-stringify-fast-path` exists, for stringify).\n\n## Steps To Reproduce:\n\nMinimal, self-contained (Node.js ≥ 24; prints wrong keys, no error thrown):\n\n1. Save as `repro.js`:\n   ```js\n   const codes = o => Object.keys(o).map(k => k.charCodeAt(0));\n   const CANARY  = '{\"\\\\r\":1,\"\\\\f\":2}';   // keys: U+000D, U+000C\n   const TRIGGER = '{\"\\\\r\":3,\"\\\\\\\\\":4}';  // keys: U+000D, U+005C (backslash)\n\n   console.log(codes(JSON.parse(CANARY)));  // expected [13, 12]\n   JSON.parse(TRIGGER);                      // an unrelated parse, same process\n   console.log(codes(JSON.parse(CANARY)));  // BUG: prints [13, 92] instead of [13, 12]\n   ```\n2. Run with an affected build: `node repro.js`.\n3. Observe the second line is `[ 13, 92 ]`, the key `\"\\f\"` (U+000C) was silently returned as `\"\\\"` (U+005C). On Node 22 both lines are `[ 13, 12 ]`.\n\nSecurity-relevant variant, a fail-open authorization check is bypassed cross-request:\n```js\nconst GUARD = '\\n';\nconst ACCOUNT = '{\"tier\":\"free\",\"\\\\n\":\"locked\"}';\nconst premiumLocked = blob => JSON.parse(blob)[GUARD] === 'locked';\n\nconsole.log(premiumLocked(ACCOUNT));        // true  (correctly locked)\nJSON.parse('{\"tier\":\"free\",\"\\\\\\\\\":\"x\"}');   // attacker's unrelated request\nconsole.log(premiumLocked(ACCOUNT));        // false (BYPASS — guard key vanished)\n```\n\nResponsible source (bundled V8):\n- `JsonParser::GetKeyChars`: raw pointer + decoded length: https://github.com/nodejs/node/blob/main/deps/v8/src/json/json-parser.h\n- `JSDataObjectBuilder::TryFastTransitionToPropertyKey` → `ExpectedTransition(key_chars)`: https://github.com/nodejs/node/blob/main/deps/v8/src/json/json-parser.cc\n- `TransitionsAccessor::IsExpectedTransition` (`String::IsEqualTo(key_chars)`): https://github.com/nodejs/node/blob/main/deps/v8/src/objects/transitions-inl.h\n\n## Impact\n\nA remote, unauthenticated attacker who can send JSON request bodies to a service that parses them with `JSON.parse()` (e.g. `express.json()`) can, with a ~14-byte body, **persistently corrupt the keys produced for other users' requests** in the same V8 isolate,  no error is raised. Concrete, reproduced consequences:\n\n- **Fail-open authorization / kill-switch bypass**: a guard key (`flags[key] === 'locked'`) silently disappears, so the default-allow path wins.\n- **Silent property destruction (override-destroy)**: when a victim object has an escaped key and a real `\\` key, they collide and a property and its value are silently destroyed (3 keys → 2). Reachable cross-request and via a single self-contained document.\n- **Key-name sanitizer bypass**: a reviver/filter that drops control-character keys (`charCode < 32`) sees `\\` (92) instead of the real control char, so the payload survives. Across a parser boundary (raw-passthrough gateway → correct back-end / DB / non-JS service) this is a smuggling primitive.\n- **Config-merge clobber**: `Object.assign(defaults, JSON.parse(userBody))`: an attacker `\\u`-escaped field renames onto a backslash-keyed default and overwrites it.\n\nScope notes: any single-character key written `\\uXXXX` (e.g. printable `\"A\"` as `\"A\"`) is affected, not only control chars; corruption persists through `JSON.stringify` and `structuredClone`.\n\n**Memory safety (deliberately not over-claimed):** investigated and found **memory-safe**, not Type Confusion / Memory Corruption / RCE, and **no confidentiality impact** (destroyed values are lost, not disclosed). Field-representation reconciliation still runs on the value, so the object's hidden-class map stays consistent with its values; verified by a representation-mismatch matrix, `%DebugPrint` (field generalized to `@Any`), a JIT-misoptimization probe (optimized code deopts on its map guard), and a 4.5M-iteration GC-stress crash-fuzz with zero crashes. Backslash-free names (`__proto__`, `constructor`) **cannot** be forged, so this is not a prototype-pollution vector. The impact is therefore Integrity (`I:H`), not Confidentiality or Availability.",
+  "weakness": {
+    "id": 106,
+    "name": "Modification of Assumed-Immutable Data (MAID)"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [],
+  "allow_singular_disclosure_at": "2026-12-03T16:56:03.741Z",
+  "allow_singular_disclosure_after": -57261.127579987,
+  "singular_disclosure_allowed": true,
+  "vote_count": 8,
+  "voters": [
+    "2026",
+    "anka_1453",
+    "aftershiftgames",
+    "erenyeager94",
+    "playmaker0643",
+    "mgcjlabs",
+    "idrissl3ziz",
+    "knifesummer"
+  ],
+  "severity": {
+    "rating": "medium",
+    "score": 6.8,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "high",
+      "privileges_required": "none",
+      "user_interaction": "none",
+      "scope": "changed",
+      "confidentiality": "none",
+      "integrity": "high",
+      "availability": "none"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 666,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/nodejs/node",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
