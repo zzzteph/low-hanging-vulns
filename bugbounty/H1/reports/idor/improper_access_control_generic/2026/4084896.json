@@ -1,0 +1,138 @@
+{
+  "id": 4084896,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MDg0ODk2",
+  "url": "https://hackerone.com/reports/4084896",
+  "title": "user_saml: the WebDAV entry point primes an environment-variable SSO session without the group user filter that the login path enforces",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "medium",
+  "readable_substate": "Resolved",
+  "created_at": "2026-10-04T15:09:53.854Z",
+  "submitted_at": "2026-10-04T15:10:06.119Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "jakubk",
+    "url": "/jakubk",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/stj402qv8vdsgjxvp8f1b7y5nimu/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 13291,
+    "url": "https://hackerone.com/nextcloud",
+    "handle": "nextcloud",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Nextcloud",
+      "twitter_handle": "nextclouders",
+      "website": "https://nextcloud.com",
+      "about": "Access, share and protect your files, calendars, contacts, communication & more at home and in your enterprise."
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-05T15:48:00.661Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-05T15:47:59.058Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nIn environment-variable SSO mode, `user_saml` has two places that turn an identity supplied by the\nfront web server into a Nextcloud session. The interactive one runs the administrator's group user\nfilter and clears the session when the filter rejects the principal. The WebDAV one does not — and\ncannot, because it is not given the collaborators the filter needs.\n\nSo a principal the administrator's filter rejects reaches `/remote.php/dav` and is answered as a\nfully logged-in account: full read and write over that account's files, calendars and address\nbooks, plus an ordinary session token that extends the access to the web UI and OCS.\n\nReferences are to `nextcloud/user_saml` at HEAD `e6a827a1` (v8.4.0). Server-side references are to\na `nextcloud/server` checkout and are marked `server:`.\n\n## The guarded entry point\n\n```php\nlib/Controller/SAMLController.php:252       $this->sessionService->prepareEnvironmentBasedSession($_SERVER);\n```\n\nis immediately followed by `setAttributes` and `autoprovisionIfPossible`, and the filter is the\nthird statement of that method:\n\n```php\nlib/Controller/SAMLController.php:83        $this->assertGroupMemberships();\n```\n\n```php\nlib/Controller/SAMLController.php:122   protected function assertGroupMemberships(): void {\nlib/Controller/SAMLController.php:123       if (!$this->userBackend->autoprovisionAllowed()) {\nlib/Controller/SAMLController.php:124           return;\nlib/Controller/SAMLController.php:133       $rejectGroupsString = $settings['saml-user-filter-reject_groups'] ?? '';\nlib/Controller/SAMLController.php:136       if (!empty(array_intersect($groups, $rejectGroups))) {\nlib/Controller/SAMLController.php:137           throw new UserFilterViolationException('User is member of a rejection group.');\n```\n\nand rejection clears the session rather than continuing.\n\n## The unguarded entry point\n\n```php\nlib/DavPlugin.php:39   public function beforeMethod(RequestInterface $request, ResponseInterface $response): void {\nlib/DavPlugin.php:41           $this->config->getAppValueString('type') === 'environment-variable'\nlib/DavPlugin.php:42           && !$this->session->exists('user_saml.samlUserData')\nlib/DavPlugin.php:44           $uidMapping = $this->samlSettings->get(1)['general-uid_mapping'];\nlib/DavPlugin.php:45           if (isset($this->auth[$uidMapping])) {\nlib/DavPlugin.php:46               $this->session->set(Auth::DAV_AUTHENTICATED, $this->auth[$uidMapping]);\nlib/DavPlugin.php:47               $this->sessionService->prepareEnvironmentBasedSession($this->auth);\n```\n\nThat is the whole method. Two session writes, no filter, no deny branch, no return value, no throw.\n\n**It could not call the filter even if someone wanted it to.** Its constructor receives five\ncollaborators and none of them is the user directory:\n\n```php\nlib/DavPlugin.php:23   public function __construct(\nlib/DavPlugin.php:24       private readonly ISession $session,\nlib/DavPlugin.php:25       private readonly IAppConfig $config,\nlib/DavPlugin.php:26       private readonly array $auth,\nlib/DavPlugin.php:27       private readonly SAMLSettings $samlSettings,\nlib/DavPlugin.php:28       private readonly SessionService $sessionService,\n```\n\nNo `IGroupManager`, no `UserData`, no `UserBackend`. The missing dependency is the evidence.\n\n## Census: the filter exists at exactly two lines in the app\n\n```\n$ grep -rn 'assertGroupMemberships' lib/\nlib/Controller/SAMLController.php:83:\t\t$this->assertGroupMemberships();\nlib/Controller/SAMLController.php:122:\tprotected function assertGroupMemberships(): void {\n```\n\nThe first is the call, the second the definition.\n\nNeither is in `lib/DavPlugin.php`. And the session primer has exactly two call sites:\n\n```\n$ grep -rn 'prepareEnvironmentBasedSession' lib/\nlib/DavPlugin.php:47:\t\t\t\t$this->sessionService->prepareEnvironmentBasedSession($this->auth);\nlib/Controller/SAMLController.php:252:\t\t\t\t$this->sessionService->prepareEnvironmentBasedSession($_SERVER);\nlib/Service/SessionService.php:56:\tpublic function prepareEnvironmentBasedSession(array $env): void {\n```\n\nThree lines: the unguarded call, the guarded call, and the definition. Two call sites.\n\n## It runs before authentication, by design and by priority\n\n```php\nlib/DavPlugin.php:35       $server->on('beforeMethod:*', $this->beforeMethod(...), 9);\n```\n\nagainst Sabre's own authentication plugin:\n\n```php\nserver: 3rdparty/sabre/dav/lib/DAV/Auth/Plugin.php:81       $server->on('beforeMethod:*', [$this, 'beforeMethod'], 10);\n```\n\nLower priority runs first, so `user_saml` writes the session before anything authenticates the\nrequest. The comment above line 35 says so in one word: `// before auth`.\n\n## How the plugin is actually loaded — the hop that needs proving\n\n`appinfo/info.xml` contains no `<sabre>` block, so the plugin is not declared the usual way. It is\nadded by event:\n\n```php\nlib/AppInfo/Application.php:61       $context->registerEventListener(SabrePluginAddEvent::class, SabrePluginEventListener::class);\nlib/Listener/SabrePluginEventListener.php:30       $event->getServer()->addPlugin($this->appContainer->get(DavPlugin::class));\n```\n\nand that event is dispatched from exactly two places in the server:\n\n```\nserver: apps/dav/lib/Server.php:267                $typedEvent = new SabrePluginAddEvent($this->server);\nserver: apps/dav/appinfo/v1/webdav.php:83          $event = new SabrePluginAddEvent($server);\n```\n\ni.e. `/remote.php/dav/*` and `/remote.php/webdav`. Both are authenticated endpoints; neither is\n`publicremote.php`. The plugin is therefore live on exactly the surface this report claims and on\nno other.\n\n## The full chain from primed session to logged-in account\n\nThis takes two sequential requests on one cookie jar. I state that rather than imply a single hop,\nbecause the order matters and a reader checking it should find what I found.\n\n**Request 1.** Bootstrap runs first:\n\n```php\nserver: lib/base.php:1239   public static function handleLogin(OCP\\IRequest $request): bool {\nserver: lib/base.php:1244       if (OC_User::handleApacheAuth()) {\n```\n\n```php\nserver: lib/private/legacy/OC_User.php:350   private static function findFirstActiveUsedBackend(): ?IApacheBackend {\nserver: lib/private/legacy/OC_User.php:353           if ($backend->isSessionActive()) {\n```\n\nThe session is empty, so no backend qualifies and nobody is logged in. The DAV server is then\nbuilt, the plugin is added, and `beforeMethod` writes:\n\n* `user_saml.Idp` — via `lib/Service/SessionService.php:40`, whose key is\n  `lib/Model/SessionData.php:14` `KEY_IDENTITY_PROVIDER_ID = 'user_saml.Idp'`\n* `user_saml.samlUserData` — `lib/Service/SessionService.php:58`\n\n**Request 2**, same cookie. Now `isSessionActive` is satisfied by the key the plugin just wrote:\n\n```php\nlib/UserBackend.php:264   public function isSessionActive(): bool {\nlib/UserBackend.php:265       return $this->session->get(SessionData::KEY_IDENTITY_PROVIDER_ID) !== null;\n```\n\nso `handleApacheAuth` proceeds:\n\n```php\nserver: lib/private/legacy/OC_User.php:244       return self::loginWithApache($backend);\nserver: lib/private/legacy/OC_User.php:150       $uid = $backend->getCurrentUserId();\n```\n\nand the backend reads the uid straight out of the session the plugin primed:\n\n```php\nlib/UserBackend.php:368   public function getCurrentUserId(): string {\nlib/UserBackend.php:374       $this->userData->setAttributes($this->session->get('user_saml.samlUserData') ?? []);\nlib/UserBackend.php:375       $uid = $this->userData->getEffectiveUid();\nlib/UserBackend.php:378       if ($uid !== '' && $this->userExists($uid)) {\nlib/UserBackend.php:380           return $uid;\n```\n\nafter which the server mints a real session:\n\n```php\nserver: lib/private/legacy/OC_User.php:177       $userSession->createSessionToken($request, $uid, $uid, $password);\nserver: lib/private/legacy/OC_User.php:178       $userSession->createRememberMeToken($userSession->getUser());\n```\n\nand Sabre accepts:\n\n```php\nserver: apps/dav/lib/Connector/Sabre/Auth.php:188   || ($this->userSession->isLoggedIn() && $this->session->get(self::DAV_AUTHENTICATED) === $this->userSession->getUser()->getUID() && empty($request->getHeader('Authorization')))\nserver: apps/dav/lib/Connector/Sabre/Auth.php:194       return [true, $this->principalPrefix . $user];\n```\n\n`assertGroupMemberships` is called on neither request.\n\n## Why it fails open\n\n`beforeMethod` returns `void`, has no `else`, throws nothing, and logs nothing. Control returns to\nSabre and the request is answered. `setupRestrictions`-style logging does not exist here either.\nThe permissive path is the silent one, and the only visible difference from a legitimate SSO login\nis that the filter never ran.\n\n## Preconditions, and the one I checked and withdrew\n\nTwo, both instance configuration:\n\n1. the provider type is `environment-variable` (`lib/DavPlugin.php:41`)\n2. at least one of `saml-user-filter-reject_groups` / `saml-user-filter-require_groups` is set on\n   provider 1 — otherwise the filter has nothing to reject and no guard was missed\n\nA third candidate does **not** apply, and I withdraw it in the app's favour:\n`autoprovisionAllowed()` is\n\n```php\nlib/UserBackend.php:394       return $this->appConfig->getAppValueInt('general-require_provisioned_account') === 0;\n```\n\nand `getAppValueInt`'s signature is\n\n```php\nserver: lib/public/AppFramework/Services/IAppConfig.php:228   public function getAppValueInt(string $key, int $default = 0, bool $lazy = false): int;\n```\n\nso an unset key yields 0 and the filter is live out of the box. The precondition set is two items,\nnot three.\n\n## Path exclusivity\n\nEvery other route refuses this same principal at this same privilege:\n\n* `GET /login` → redirected to `user_saml.SAML.login`, which runs the filter → denied, session cleared.\n* `GET /apps/user_saml/saml/login` → the `case 'environment-variable':` branch that contains the\n  filter → denied.\n* `POST /apps/user_saml/saml/acs` → requires the server-minted encrypted `saml_data` cookie, which\n  only the `case 'saml'` branch mints (`lib/Controller/SAMLController.php:245`); the\n  environment-variable branch never mints one → denied.\n* `/index.php/*`, `/ocs/v2.php/*` → `server: lib/base.php:1244` needs `isSessionActive()`, i.e. an\n  already-primed session. Those routes cannot prime it; only the DAV plugin can.\n\nSo `/remote.php/dav` and `/remote.php/webdav` are not merely one way in — they are the only way to\nget the session primed at all.\n\n## Suggested fix\n\nGive `DavPlugin` the same collaborators the controller has and call the same check before priming,\nor — cheaper and harder to get wrong — move the filter into `SessionService::prepareEnvironmentBasedSession`,\nwhich is the single function both entry points already go through:\n\n```php\npublic function prepareEnvironmentBasedSession(array $env): void {\n    $this->assertGroupMemberships($env);        // throws UserFilterViolationException\n    $this->storeIdentityProviderInSession(self::ENVIRONMENT_IDENTITY_PROVIDER_ID);\n    $this->session->set('user_saml.samlUserData', $env);\n}\n```\n\nPutting it there closes both call sites at once and makes a future third entry point safe by\nconstruction — which is the property `801e6a0` was reaching for when it patched the second one.\n\n## Impact\n\n## Summary\n\nAn administrator who uses the group user filter to say *\"these principals must not get an account\nsession on this instance\"* has that decision enforced on the login page and ignored on\n`/remote.php/dav`. A principal the filter rejects reaches the WebDAV endpoint and is answered as a\nfully logged-in account.\n\n## What the actor gets\n\nEverything the account has:\n\n* **Full read and write over the account's file tree** — WebDAV is the file protocol, so this is\n  not a metadata leak. Files can be downloaded, overwritten and deleted.\n* **Calendars and address books** — the same `/remote.php/dav` tree serves CalDAV and CardDAV.\n* **The web UI and OCS as well**, because the server mints an ordinary session and a\n  remember-me token for the account on the way in\n  (`server: lib/private/legacy/OC_User.php:177` and `:178`). The access is not confined to DAV.\n\nThe actor supplies no Nextcloud password and performs no interaction with any victim.\n\n## Why the administrator's decision is the boundary here\n\nThis is not my judgement about whether group filtering ought to be a security control. The project\nbuilt it as one and tells the administrator so, in the environment-variable branch specifically:\n\n```\nsrc/components/AdminSettings.vue:48   <template v-if=\"type === 'environment-variable' && providers.length > 0\">\nsrc/components/AdminSettings.vue:69       <NcFormGroup :label=\"t('user_saml', 'User filtering')\"\nsrc/components/AdminSettings.vue:70                    :description=\"t('user_saml', 'If you want to optionally restrict user login depending on user data, configure it here.')\">\n```\n\n*\"restrict user login\"* is the project's own wording, shown inside the branch that renders only\nwhen the provider type is `environment-variable`, and it writes the very keys this report names\n(`saml-user-filter-<key>`, `src/components/AdminSettings.vue:320`). So the administrator configuring\nthis mode is promised login restriction, in this mode, by this screen.\n\nOn the enforcement side the filter throws `UserFilterViolationException`, the controller catches it,\nredirects to a route named `notPermitted`, and **clears the session**. That is a deny decision\nexpressed three ways in the project's own code.\n\nAnd the gap is not a design position anyone took. It is the same author's work, twice in one\nafternoon:\n\n* `b14f8f0`, 13:20 — adds the filter across 12 files. `lib/DavPlugin.php` is not one of them.\n* `801e6a0`, 16:41 — three hours and twenty-one minutes later, *\"fix handling with env var\"*,\n  one file, 14 insertions: he went back specifically to wire the new filter into the\n  environment-variable path. `lib/DavPlugin.php` is again not one of them.\n\nHe found the second environment-variable entry point that same afternoon and did not reach the\nthird. The gap has stood since November 2022.\n\n## What makes it reachable rather than theoretical\n\n* The plugin is **live on exactly two endpoints** and I proved which:\n  `/remote.php/dav/*` and `/remote.php/webdav`, because `SabrePluginAddEvent` is dispatched from\n  precisely two places in the server. Not `publicremote.php`.\n* It runs **before authentication** — priority 9 against Sabre's own auth plugin at 10 — and the\n  code says so in a comment one line above: `// before auth`.\n* It **cannot** consult the filter: its constructor receives five collaborators and none is the\n  user directory. The absent dependency is what makes this an omission rather than a bug in a\n  condition.\n* `/remote.php/dav` is the **only** way to prime the session at all. Every other route either runs\n  the filter or needs an already-primed session, so this is not one weak door among several — it is\n  the only door that opens.\n\n## Stated limits\n\n* **Two instance settings are required**: environment-variable provider type, and at least one\n  reject/require group list on provider 1. Without the second there is no filter to have missed.\n  Nextcloud may discount severity on configuration grounds, and that is a fair argument to have —\n  but the configuration is one the app documents, ships a UI for, and patched once already.\n* **This is not unauthenticated.** The actor must satisfy the front web server's SSO layer and the\n  target account must already exist (`lib/UserBackend.php:378`). Hence `PR:L`, not `PR:N`.\n* **Two sequential requests on one cookie jar**, not one. I traced the bootstrap order rather than\n  assume a single hop: the first request primes the session, the second is answered as the account.\n* **`A:N`.** Nothing is denied to anyone. A scorer that reports 8.8 for this finding has set\n  `A:H`; the correct figure for the stated vector is 8.1.\n* **No instance was touched.** The evidence is a read-only census of two checkouts. I did not issue\n  the request against any instance I do not own, and no third party's data was read.",
+  "weakness": {
+    "id": 26,
+    "name": "Improper Access Control - Generic"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 6902063,
+      "file_name": "nc-usersaml-davplugin-filter-evidence.zip",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/bhoxged259hj61k0k44vpe049nf2?response-content-disposition=attachment%3B%20filename%3D%22nc-usersaml-davplugin-filter-evidence.zip%22%3B%20filename%2A%3DUTF-8%27%27nc-usersaml-davplugin-filter-evidence.zip&response-content-type=application%2Fzip&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ6VOLSDFM%2F20261205%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261205T174048Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENH%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQCXvH6JXwftPxubr7keiiZ1jw%2FBSOyZLj%2B7mqPFrGn1pAIgGgpQbgSbckwNhL3XyxqzzOZdQzbLSjExHm3IwSFee1QqugUImv%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDJOvWGhsYgwwQE3diCqOBV6cZm6IS8MRHiFVB4zP%2B5rakb1JxVxyc7gauDCnsy3iI4M7GaCJGDynY%2FTV8PM6kcOV9FXjZLjTNQiwYatYO9oz6jNL9ZcWnNtb2KyP%2Bym5qGvLtIGnSgcSt99btZo2OveF53%2FVwbRyBw5Kco1iuFKrUZIdDWDVJymJPptWl5LdkojK0NVtQxa%2Bue%2FUgcO1Z5ag%2FPTkwtuFU5XYnqDh7EP0RVUm%2B8jX6b7yL5hd60N%2FnZAzKYhDAtm8Va%2BbBbJtNchOklxpfk%2BMXm5CPzEsJTaQBpYHriGaP0%2BrcoYVqPpg7oiKpq0gObliFTOw707KkOAi3v59Em3v6k36Hy0KrS%2BBXXNWLGNQsJIysIqcLk6TJmVg9w7%2B9W0888rzi6txRvRGq0q1GYG3SSUT8%2BLX8Wxr4ewZC119aLLYXNqQq9W5dJom5xSdZeLqLdeGB316W7VLyV%2FE4NDvb9ELV0KhoKfbgHXv2JBxw2t%2Ba2SRAott4g%2FqmYk06wFtPp7LiIXccrcWpJAEg0SJsfz2O%2FFRefzDUP%2BKRiL7nikI6xBtPPjjS15%2FWew5CtPtwnmrTI9Pw44Lykt3WdkDSnZQdaJI3565fNjh99OedKOuoAGz07aHaax9b5nW38OmETHyIbXylavffQIo4NsCJUGpx83Yz0lfPopQ6Gjwjy6eKSeAOkkMb3RCPOxFGF8JRUAsuqwTlAgZ8sbhmUyX1YVP8mNjN1Dr%2FoJOkYxiBhSsNqZrzjb5BFgYQkXFKr0IG8tqI21SbTpJbYLhuI5q6x6rXa2WiDd%2BwVjIqf4Fqg1bWout%2BCReRNaWNjhwMoSUU1njcqHZoUOznySi0BQbkJDcWkMRc3KUCYw8E0%2BCAUR%2BkZjlADD%2BhNHYBjqxAcd6%2BQXsea%2BBurZ1RvpYBu7AM4ZFsRICB9I84HyRCtrzGq4vZ%2BNOeIhqE0N83SLHLU7LfndcF30FYKtSmH9Fce6qpT0xQ13kNrSUc9Uq1C8nNplxLugy36F9rOo%2BCLp%2FzkK9TWxUMNHXxLbGwMIXBOwAvVFsvIRxNHLp4bWgQQmXbAIVixwdk5R6Y8dE2UuCgLF6GvhU%2FTJ89S44WSSXz%2BGk7uhQlbeMQdmxg2UU9t7nNQ%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=4cae972c566dc9a2258eb1b42da6e074519018beab20ef34b9869581e41011c4",
+      "file_size": 4879,
+      "type": "application/zip",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-05T15:47:59.202Z",
+  "allow_singular_disclosure_after": -6768.871180272,
+  "singular_disclosure_allowed": true,
+  "vote_count": 3,
+  "voters": [
+    "jakubk",
+    "2026",
+    "purpleswan99"
+  ],
+  "severity": {
+    "rating": "medium",
+    "score": 4.3,
+    "author_type": "Team",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "low",
+      "user_interaction": "none",
+      "scope": "unchanged",
+      "confidentiality": "none",
+      "integrity": "low",
+      "availability": "none"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 69,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "nextcloud/user_saml",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}

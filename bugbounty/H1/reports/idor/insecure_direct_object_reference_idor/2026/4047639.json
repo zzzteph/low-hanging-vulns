@@ -1,0 +1,156 @@
+{
+  "id": 4047639,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MDQ3NjM5",
+  "url": "https://hackerone.com/reports/4047639",
+  "title": "Nextcloud 35.0.0: CVE-2026-45281 calendar takeover is still reachable — the legacy CalDAV/CardDAV endpoints use Sabre's ACL-less principal collection",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "high",
+  "readable_substate": "Resolved",
+  "created_at": "2026-09-21T13:57:10.820Z",
+  "submitted_at": "2026-09-21T13:57:11.058Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "jakubk",
+    "url": "/jakubk",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/stj402qv8vdsgjxvp8f1b7y5nimu/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 13291,
+    "url": "https://hackerone.com/nextcloud",
+    "handle": "nextcloud",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Nextcloud",
+      "twitter_handle": "nextclouders",
+      "website": "https://nextcloud.com",
+      "about": "Access, share and protect your files, calendars, contacts, communication & more at home and in your enterprise."
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [
+    "CVE-2026-45281"
+  ],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-05T15:47:50.810Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-05T15:47:47.882Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\n**CVE-2026-45281** (\"Cross-Account Calendar Takeover via Unauthorized Group-Member-Set Update\",\nHigh) was fixed by **PR [nextcloud/server#59962](https://github.com/nextcloud/server/pull/59962)**,\nwhich gave `apps/dav/lib/CalDAV/Principal/ProxyRead.php` and `ProxyWrite.php` an `IACL`\nimplementation so that DAVACL evaluates a real owner instead of falling back to its default ACL.\n\nThat fix reaches the modern DAV tree, because `apps/dav/lib/RootCollection.php` builds its principal\ncollection from Nextcloud's own class. **The two legacy entry points still build upstream Sabre's:**\n\n```\napps/dav/appinfo/v1/caldav.php:91   $principalCollection = new \\Sabre\\CalDAV\\Principal\\Collection($principalBackend);\napps/dav/appinfo/v1/carddav.php:73  $principalCollection = new \\Sabre\\CalDAV\\Principal\\Collection($principalBackend);\n```\n\nUpstream Sabre's `ProxyWrite` is `class ProxyWrite implements IProxyWrite` — no `IACL`, no\n`ACLTrait`, no `getOwner()`. `Sabre\\DAVACL\\Plugin::getAcl()` therefore returns `$defaultAcl`, which is\n`[['principal' => '{DAV:}authenticated', 'protected' => true, 'privilege' => '{DAV:}all']]`. `{DAV:}all`\naggregates `{DAV:}write-properties`, which is exactly the privilege `PROPPATCH` checks. So **every\nlogged-in account may set `{DAV:}group-member-set` on every other account's `calendar-proxy-write`\nprincipal**, through `/remote.php/caldav/` or `/remote.php/carddav/`.\n\n`{DAV:}group-member-set` is not in Sabre's protected-property list, and `LegacyDAVACL` (the only ACL\nplugin on these endpoints) overrides `getCurrentUserPrincipals()` and `propFind()` only — it does not\noverride `propPatch` or `getAcl`.\n\nThe attacker needs nothing but their own account and the victim's user id. Attachment 03 is PR\n#59962: its complete file list is `apps/dav/composer/*` (2 generated files),\n`apps/dav/lib/CalDAV/Principal/{ProxyRead,ProxyWrite,User}.php` and two integration-test files.\n**No file under `apps/dav/appinfo/v1/` appears in it.**\n\n## Steps to reproduce\n\nNextcloud 35.0.0, stock. `alice` is the victim, `mallory` the attacker — a plain user with no admin\nrights, no share from alice and no existing delegation. Attachment 01 is the unedited run of\nattachment 02, which performs exactly these steps and cleans up after itself.\n\n1. **Baseline.** `mallory` PROPFINDs alice's calendars:\n   `/remote.php/caldav/calendars/alice/` → **404**, `/remote.php/dav/calendars/alice/` → **404**.\n   `oc_dav_cal_proxy` holds 0 rows.\n\n2. **Control — the modern endpoint, which PR #59962 fixed.**\n\n   ```\n   PROPPATCH /remote.php/dav/principals/users/alice/calendar-proxy-write\n   <D:group-member-set><D:href>/remote.php/dav/principals/users/mallory</D:href></D:group-member-set>\n   -> HTTP 404   \"Node with name 'calendar-proxy-write' could not be found\"\n   ```\n\n3. **Attack — the identical request on the legacy endpoint.**\n\n   ```\n   PROPPATCH /remote.php/caldav/principals/alice/calendar-proxy-write\n   <D:group-member-set><D:href>/remote.php/caldav/principals/mallory</D:href></D:group-member-set>\n   -> HTTP 207 Multi-Status,  <d:status>HTTP/1.1 200 OK</d:status>\n   ```\n\n   One row appears: `owner_id=principals/alice  proxy_id=principals/mallory  permissions=3`.\n\n4. **Impact — read.** alice stores a `CLASS:PRIVATE` event. mallory fetches it from\n   `/remote.php/caldav/calendars/alice/personal/secret.ics` → **HTTP 200**, returning\n   `SUMMARY:ALICE PRIVATE - merger with ACME, 12M`, `LOCATION:Board room`, `CLASS:PRIVATE`.\n\n5. **Impact — write.** mallory PUTs an event into alice's calendar → **HTTP 204**, and alice reads it\n   back from her own calendar → **HTTP 200**, `SUMMARY:INJECTED BY MALLORY`.\n\n6. **Second entry point.** After deleting the row (access reverts to 404), the same PROPPATCH via\n   `/remote.php/carddav/principals/alice/calendar-proxy-write` → **HTTP 207**, the same row is\n   written, and alice's calendars are reachable again → **207**.\n\n## Recommendation\n\nPoint the legacy endpoints at the patched class, as `RootCollection` already does:\n\n```php\n-$principalCollection = new \\Sabre\\CalDAV\\Principal\\Collection($principalBackend);\n+$principalCollection = new \\OCA\\DAV\\CalDAV\\Principal\\Collection($principalBackend);\n```\n\nin both `apps/dav/appinfo/v1/caldav.php` and `apps/dav/appinfo/v1/carddav.php`.\n\nTwo structural notes, since a grep for `Sabre\\CalDAV\\Principal\\Collection` across the whole tree\nreturns exactly these two lines and nothing else:\n\n* the `appinfo/v1/` endpoints assemble their own Sabre server by hand and therefore miss every\n  hardening applied to `OCA\\DAV\\Server`. They are worth auditing as a group, not one CVE at a time;\n* `DAVACL\\Plugin`'s default ACL granting `{DAV:}all` to `{DAV:}authenticated` turns any node that\n  forgets `IACL` into a world-writable node. Making the Nextcloud-side plugin fail closed on nodes\n  that do not implement `IACL` would remove this whole class rather than this instance of it.\n\n## Impact\n\nAny account on the instance can read and write the calendars of any other account, knowing only the\nvictim's user id. In the transcript a plain user fetches a `CLASS:PRIVATE` event belonging to someone\nwho never shared anything with them, and then writes an event into that person's calendar which the\nowner sees in their own client. No admin rights, no share, no interaction from the victim.\n\nThis is the same outcome Nextcloud assessed as **High** in CVE-2026-45281. I am not asking for more\nthan the parent CVE received; I am reporting that its fix did not reach two of the entry points.\n\n**The delegation is not visible where a victim would look for it.** The row is written in the legacy\nform `owner_id = 'principals/<uid>'`, while the Settings UI reads delegations for\n`'principals/users/<uid>'`. The victim's calendar-sharing screen therefore shows nothing, and the\nattacker's access persists until someone inspects `oc_dav_cal_proxy` directly.\n\n## Limits, stated plainly\n\n* **The hijack is exercised through `/remote.php/caldav/` only.** Because of that same prefix\n  difference, the modern `/remote.php/dav/` tree keeps returning 404 for the attacker — I verified\n  this after a successful attack and put it in the transcript rather than leaving it out. The data\n  reached is the victim's real calendars either way.\n* **The attacker must know the victim's user id.** On any instance with a user directory, that is\n  not a secret.\n* **Calendars, not files.** I did not test whether the same ACL fallback exposes anything else on\n  these endpoints; the same `Collection` is also the principal root for the legacy CardDAV service,\n  which is why the second entry point exists, but I only demonstrated calendar impact.\n* **Legacy endpoints must be reachable.** They are mapped unconditionally in `remote.php` in every\n  install; no configuration is required to enable them.\n\n## Severity\n\n`CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N` = **8.1 High**.\n\n`PR:L` because any account suffices; `C:H`/`I:H` because the attacker both reads and writes the\nvictim's calendar data; `S:U` and `A:N` because nothing outside the victim's calendars is touched.\nNextcloud rated the parent CVE-2026-45281 **High**; this is the same defect with the same outcome\nthrough an entry point the fix missed, so the consistent answer is the same rating.\n\n## Attachments\n\n* **attachment 01** — `01-transcript-2026-09-21.txt`, the unedited run. It opens with the\n  environment, the config keys and the sha256 of both affected files, contains the baseline and the\n  modern-endpoint control, and ends by cleaning up and confirming access is revoked.\n* **attachment 02** — `02-poc.sh`, the script that produced attachment 01.\n* **attachment 03** — `03-cve-2026-45281-fix-pr59962.diff`, PR #59962 in full, so the claim that no\n  `appinfo/v1/` file is in it can be checked against the patch itself.\n\n## Lab shortcuts disclosed\n\n* **The `oc_dav_cal_proxy` table is read and reset through a direct SQLite query** rather than\n  through the UI, so the transcript can show the row the attack writes and can return the instance\n  to a clean state between the two entry-point demonstrations. The attack itself is pure HTTP; no\n  database write is part of the exploit.\n* **`php memory_limit` was raised to 512M** on this container for unrelated `occ app:install` work\n  earlier in the session. It touches no security setting; the transcript prints every\n  security-relevant config key as `(key not set)`.\n* Both accounts were created with `occ user:add`. Nothing else about the instance was changed.\n\n## AI tooling disclosure\n\nAI assistance: substantial — Claude (Anthropic) via the Claude Code harness, used for source review\nand to drive the lab. Every line quoted here was read from the installed release under test\n(Nextcloud 35.0.0, sha256 of both files in the transcript) and every result comes from a run I\nexecuted myself on a lab I own, on 2026-09-21. No third-party system was involved. I take\nresponsibility for this report.",
+  "weakness": {
+    "id": 55,
+    "name": "Insecure Direct Object Reference (IDOR)"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 6781171,
+      "file_name": "02-poc.sh",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/1porlpq20k19gdlrpf9hij2s0y6g?response-content-disposition=attachment%3B%20filename%3D%2202-poc.sh%22%3B%20filename%2A%3DUTF-8%27%2702-poc.sh&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQU6DRIIAK%2F20261205%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261205T174048Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENH%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQCsDqBer8LLNcmLdqnVtbpCzNB70IM6EnTWjdS5C2wmBQIgNipdzBOMWsTG3Xuk0itcLVGyvVT8DZQWoQUHfbCe1XMqugUImv%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAbQ%2BXgNiaNoYt7frCqOBeDd6%2F42TRcg792VbDuocoeHKyVMzm%2FdXNjdzozbInnE%2FoCTMiWmmvICd%2BCLaJJ89vCh%2BOGhC%2BiicrYY5Ipa201Cp8pW37DwiA30OM1yb14Akub21E7g0KKgH0G1IS6tU4652SpGbXbasqPLhKrjpIUGw2cT2CnlvMBLE9JPOx88G1ngt1zBIylrr2Po3bSuw7lYE5P3hNa0wRSvZomHbD%2FBT5TT9VtvRbgZQtItxKsqpQQcjVUkCpQgtHFd8a7tvGJXItIbUUVRy7tsc6RSJvYJ%2FaGDODg4FKQqMoir9PQsbLf1bJ630SMyf16EvmDcF21g6hw4rO7lxBbHbE1KDl8XnkK2KrFfX5CPsBaLFknF4atdrRpnAD1BO34Ywq4kvlFEPUuzAbnAjiOwrodaeL6JPbAMD9beaUPo21cP5PO5uQ2NObHiz%2FfKWtlF%2FXFKCaNgm22RVB4LqyMXUAsi0%2B8G%2FwP%2BQR4Uud4mYbsTE1HxmRSjsV%2BDptc7p0obAkiYxyNNPMKhh3giTdCp5pCFfK6%2Fatjy7R%2Fsk5EQiar3hwRfQuxXVrf30Jvm3P0wvwQqk%2BBkqBLhuTFwHLV8nN4tWA%2F%2Bq1ao72Naf7V5EG33eiJfO%2BsRC2Za%2F9Z3j9eJmeQZ6kcnaxzecHlgKchEADVNZkWQjsy5RtAfoZ%2BLNAy8zx8xOvSkkR%2FWhSuszQPVEdZs62%2FJgpLiddRIUj0ctOerThsp2OnIV9q178MEiMfIMWCeai0dj07e%2Fc9OFLva2xuzpFuGwxwHwaiVtPvJ9ueDt1VPVqWd15%2BvsWltnUQ83nhGD9Hq6%2BDdXBPKBBEI633JCV%2BuO%2Ft2tWF03mwK%2F%2BP84G1HjV8OOSqUcbhDUMxPrjCkidHYBjqxAW5hoLEAj7DxDe0d9ea%2BXjz03CVxtKd0lYpWPgMVpoS6lS2Va9UtHvRaWKKMbFSHnXNZU2LZMZy%2FkDEBM%2BYV7kmVTSqNIwTZDRVBOe8%2FEBrOySjqeXimvrguOXbx5vBInnKhU1dR1P91JYn3LBUAjXO0IRaS1DNNFU3coImRxXdQVfGfSzHL6lGxQ303dMfDF%2BFMYkDsoOuVP5hdc4r5zDnH5FTZgDPJ%2F%2B0a28PWuCOPMw%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=1147ef8d05dd3f9d0299238eabc9b44928e785d8f9b626978fe51b6afdbc35d9",
+      "file_size": 8296,
+      "type": "application/x-sh",
+      "moderated": null
+    },
+    {
+      "id": 6781172,
+      "file_name": "03-cve-2026-45281-fix-pr59962.diff",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/5sm321nvd37s0yikxyogu9m539z5?response-content-disposition=attachment%3B%20filename%3D%2203-cve-2026-45281-fix-pr59962.diff%22%3B%20filename%2A%3DUTF-8%27%2703-cve-2026-45281-fix-pr59962.diff&response-content-type=text%2Fx-diff&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQU6DRIIAK%2F20261205%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261205T174048Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENH%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQCsDqBer8LLNcmLdqnVtbpCzNB70IM6EnTWjdS5C2wmBQIgNipdzBOMWsTG3Xuk0itcLVGyvVT8DZQWoQUHfbCe1XMqugUImv%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAbQ%2BXgNiaNoYt7frCqOBeDd6%2F42TRcg792VbDuocoeHKyVMzm%2FdXNjdzozbInnE%2FoCTMiWmmvICd%2BCLaJJ89vCh%2BOGhC%2BiicrYY5Ipa201Cp8pW37DwiA30OM1yb14Akub21E7g0KKgH0G1IS6tU4652SpGbXbasqPLhKrjpIUGw2cT2CnlvMBLE9JPOx88G1ngt1zBIylrr2Po3bSuw7lYE5P3hNa0wRSvZomHbD%2FBT5TT9VtvRbgZQtItxKsqpQQcjVUkCpQgtHFd8a7tvGJXItIbUUVRy7tsc6RSJvYJ%2FaGDODg4FKQqMoir9PQsbLf1bJ630SMyf16EvmDcF21g6hw4rO7lxBbHbE1KDl8XnkK2KrFfX5CPsBaLFknF4atdrRpnAD1BO34Ywq4kvlFEPUuzAbnAjiOwrodaeL6JPbAMD9beaUPo21cP5PO5uQ2NObHiz%2FfKWtlF%2FXFKCaNgm22RVB4LqyMXUAsi0%2B8G%2FwP%2BQR4Uud4mYbsTE1HxmRSjsV%2BDptc7p0obAkiYxyNNPMKhh3giTdCp5pCFfK6%2Fatjy7R%2Fsk5EQiar3hwRfQuxXVrf30Jvm3P0wvwQqk%2BBkqBLhuTFwHLV8nN4tWA%2F%2Bq1ao72Naf7V5EG33eiJfO%2BsRC2Za%2F9Z3j9eJmeQZ6kcnaxzecHlgKchEADVNZkWQjsy5RtAfoZ%2BLNAy8zx8xOvSkkR%2FWhSuszQPVEdZs62%2FJgpLiddRIUj0ctOerThsp2OnIV9q178MEiMfIMWCeai0dj07e%2Fc9OFLva2xuzpFuGwxwHwaiVtPvJ9ueDt1VPVqWd15%2BvsWltnUQ83nhGD9Hq6%2BDdXBPKBBEI633JCV%2BuO%2Ft2tWF03mwK%2F%2BP84G1HjV8OOSqUcbhDUMxPrjCkidHYBjqxAW5hoLEAj7DxDe0d9ea%2BXjz03CVxtKd0lYpWPgMVpoS6lS2Va9UtHvRaWKKMbFSHnXNZU2LZMZy%2FkDEBM%2BYV7kmVTSqNIwTZDRVBOe8%2FEBrOySjqeXimvrguOXbx5vBInnKhU1dR1P91JYn3LBUAjXO0IRaS1DNNFU3coImRxXdQVfGfSzHL6lGxQ303dMfDF%2BFMYkDsoOuVP5hdc4r5zDnH5FTZgDPJ%2F%2B0a28PWuCOPMw%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=db8fe03b8bb3d30f35f60715c14c3c8a47d941e9e11e4d206625d179a209780d",
+      "file_size": 7560,
+      "type": "text/x-diff",
+      "moderated": null
+    },
+    {
+      "id": 6781173,
+      "file_name": "01-transcript-2026-09-21.txt",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/8ixrsnj1zzgejb2heiix0gw5sq5y?response-content-disposition=attachment%3B%20filename%3D%2201-transcript-2026-09-21.txt%22%3B%20filename%2A%3DUTF-8%27%2701-transcript-2026-09-21.txt&response-content-type=text%2Fplain&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQU6DRIIAK%2F20261205%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261205T174048Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENH%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQCsDqBer8LLNcmLdqnVtbpCzNB70IM6EnTWjdS5C2wmBQIgNipdzBOMWsTG3Xuk0itcLVGyvVT8DZQWoQUHfbCe1XMqugUImv%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAbQ%2BXgNiaNoYt7frCqOBeDd6%2F42TRcg792VbDuocoeHKyVMzm%2FdXNjdzozbInnE%2FoCTMiWmmvICd%2BCLaJJ89vCh%2BOGhC%2BiicrYY5Ipa201Cp8pW37DwiA30OM1yb14Akub21E7g0KKgH0G1IS6tU4652SpGbXbasqPLhKrjpIUGw2cT2CnlvMBLE9JPOx88G1ngt1zBIylrr2Po3bSuw7lYE5P3hNa0wRSvZomHbD%2FBT5TT9VtvRbgZQtItxKsqpQQcjVUkCpQgtHFd8a7tvGJXItIbUUVRy7tsc6RSJvYJ%2FaGDODg4FKQqMoir9PQsbLf1bJ630SMyf16EvmDcF21g6hw4rO7lxBbHbE1KDl8XnkK2KrFfX5CPsBaLFknF4atdrRpnAD1BO34Ywq4kvlFEPUuzAbnAjiOwrodaeL6JPbAMD9beaUPo21cP5PO5uQ2NObHiz%2FfKWtlF%2FXFKCaNgm22RVB4LqyMXUAsi0%2B8G%2FwP%2BQR4Uud4mYbsTE1HxmRSjsV%2BDptc7p0obAkiYxyNNPMKhh3giTdCp5pCFfK6%2Fatjy7R%2Fsk5EQiar3hwRfQuxXVrf30Jvm3P0wvwQqk%2BBkqBLhuTFwHLV8nN4tWA%2F%2Bq1ao72Naf7V5EG33eiJfO%2BsRC2Za%2F9Z3j9eJmeQZ6kcnaxzecHlgKchEADVNZkWQjsy5RtAfoZ%2BLNAy8zx8xOvSkkR%2FWhSuszQPVEdZs62%2FJgpLiddRIUj0ctOerThsp2OnIV9q178MEiMfIMWCeai0dj07e%2Fc9OFLva2xuzpFuGwxwHwaiVtPvJ9ueDt1VPVqWd15%2BvsWltnUQ83nhGD9Hq6%2BDdXBPKBBEI633JCV%2BuO%2Ft2tWF03mwK%2F%2BP84G1HjV8OOSqUcbhDUMxPrjCkidHYBjqxAW5hoLEAj7DxDe0d9ea%2BXjz03CVxtKd0lYpWPgMVpoS6lS2Va9UtHvRaWKKMbFSHnXNZU2LZMZy%2FkDEBM%2BYV7kmVTSqNIwTZDRVBOe8%2FEBrOySjqeXimvrguOXbx5vBInnKhU1dR1P91JYn3LBUAjXO0IRaS1DNNFU3coImRxXdQVfGfSzHL6lGxQ303dMfDF%2BFMYkDsoOuVP5hdc4r5zDnH5FTZgDPJ%2F%2B0a28PWuCOPMw%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=f8434f3f86279f202ce8c669f000c3872da4bb1337dbd73c74bf4799212867a9",
+      "file_size": 4210,
+      "type": "text/plain",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-05T15:47:48.149Z",
+  "allow_singular_disclosure_after": -6780.496280929,
+  "singular_disclosure_allowed": true,
+  "vote_count": 3,
+  "voters": [
+    "jakubk",
+    "2026",
+    "purpleswan99"
+  ],
+  "severity": {
+    "rating": "high",
+    "score": 8.1,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "low",
+      "user_interaction": "none",
+      "scope": "unchanged",
+      "confidentiality": "high",
+      "integrity": "high",
+      "availability": "none"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 13,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "nextcloud/server",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}

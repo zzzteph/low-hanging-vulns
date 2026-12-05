@@ -1,0 +1,134 @@
+{
+  "id": 4032763,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MDMyNzYz",
+  "url": "https://hackerone.com/reports/4032763",
+  "title": "Unauthenticated exposure of GatherPress online meeting URL via registered REST post meta (gatherpress_online_event_link)",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "high",
+  "readable_substate": "Resolved",
+  "created_at": "2026-09-15T19:53:19.073Z",
+  "submitted_at": "2026-09-15T19:53:19.379Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "0xbs0d27",
+    "url": "/0xbs0d27",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/kyeeik6era6azkhiojhcg6gt2gc3/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 55,
+    "url": "https://hackerone.com/wordpress",
+    "handle": "wordpress",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/000/055/f114d1d31f904e3b903cd99a6cf566bb531f8401_original.jpg/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/000/055/f114d1d31f904e3b903cd99a6cf566bb531f8401_original.jpg/0cd97045e55d2b67a8df94e34b1febbbb747582d2a2c7d9b44406a266e7c198b"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "WordPress",
+      "twitter_handle": "wordpress",
+      "website": "https://wordpress.org/",
+      "about": "Beautiful sites of any kind."
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": true,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-05T13:07:46.654Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-05T13:07:43.994Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Description\n\nGatherPress intentionally restricts the online meeting URL (Zoom/Meet/etc.) to users who have RSVP’d as **attending**. That gate is implemented in `Event::maybe_get_online_event_link()` and applied when preparing REST responses as `meta.online_event_link`.\n\nHowever, the raw post meta key `gatherpress_online_event_link` is registered with `show_in_rest => true`. In WordPress Core, `auth_callback` only controls **writes**; registered meta with `show_in_rest` is included in the public post REST response for anyone who can **read** the post.\n\nFor a published event, an unauthenticated caller can read the full secret meeting URL from:\n\n`GET /wp-json/wp/v2/gatherpress_events/{id}` → `meta.gatherpress_online_event_link`\n\nwhile the gated field `meta.online_event_link` correctly remains empty.\n\nThis is **not** the password-RSVP / gpre wrapper issue (#4029867). It requires no login, no password cookie, and no RSVP. Broken access control on GatherPress CPT REST as deployed by Meta (e.g. Groups / events.wordpress.org).\n\n**Affected (GatherPress 0.35.3):**\n- `includes/core/classes/event/class-meta.php` — `show_in_rest => true` on `gatherpress_online_event_link`\n- `includes/core/classes/event/class-rest-api.php` — `prepare_event_data()` sets gated `online_event_link` but does not redact `gatherpress_online_event_link`\n- `includes/core/classes/event/class-event.php` — intended attending-only policy in `maybe_get_online_event_link()`\n\n**Lab (unauth, 0.35.3):**\n```json\n{\n  \"status\": 200,\n  \"meta.gatherpress_online_event_link\": \"https://zoom.us/j/SECRET-LEAK-POC-999\",\n  \"meta.online_event_link\": \"\",\n  \"leaked\": true\n}\n\n\n\n\n### Steps To Reproduce\n```markdown\n## Steps To Reproduce\n**Pre-conditions**\n1. WordPress with GatherPress 0.35.3 (or Meta-deployed GatherPress).\n2. A published `gatherpress_event` with an online meeting URL set.\n3. Attacker is not logged in and has not RSVP’d.\n**Steps**\n1. Create/publish a GatherPress event and set Online Event Link to a secret URL, e.g. `https://zoom.us/j/SECRET-LEAK-POC-999`.\n2. Note the event ID (example: `7`).\n3. From a private window (no cookies):\n```bash\ncurl -s 'https://<target>/wp-json/wp/v2/gatherpress_events/7'\n\n\n\n\n\nObserve:\nmeta.gatherpress_online_event_link = full secret URL\nmeta.online_event_link = \"\"\nExpected: Unauthenticated readers must not receive the meeting URL. Actual: The registered REST meta key leaks it to anyone who can read the published event.\n\n### Recommendations\n```markdown\n## Recommendations\n1. Use a `show_in_rest` get_callback that returns `maybe_get_online_event_link()`, or\n2. Do not expose the raw meta publicly (`show_in_rest => false`) and keep only the gated field for public responses, or\n3. In `prepare_event_data()`, unset/overwrite `meta.gatherpress_online_event_link` for non-privileged readers.\nAdd a regression test: unauthenticated GET must not include the raw meeting URL.\n\n## Impact\n\nUnauthenticated attackers can obtain private online meeting URLs (Zoom/Meet/etc.) for published GatherPress events without RSVP’ing, bypassing the product’s attending-only disclosure control. Enables meeting hijacking / eavesdropping wherever Meta/Groups stores a real meeting link in this meta key.",
+  "weakness": {
+    "id": 26,
+    "name": "Improper Access Control - Generic"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [],
+  "allow_singular_disclosure_at": "2026-12-05T13:07:44.134Z",
+  "allow_singular_disclosure_after": -16385.671222045,
+  "singular_disclosure_allowed": true,
+  "vote_count": 5,
+  "voters": [
+    "mrpsycho04",
+    "2026",
+    "0xbs0d27",
+    "purpleswan99",
+    "lamiertasello"
+  ],
+  "severity": {
+    "rating": "high",
+    "score": 7.8,
+    "author_type": "User",
+    "cvss_4_point_0_metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "attack_requirements": "none",
+      "privileges_required": "none",
+      "user_interaction": "none",
+      "vulnerable_confidentiality": "low",
+      "vulnerable_integrity": "none",
+      "vulnerable_availability": "none",
+      "subsequent_confidentiality": "high",
+      "subsequent_integrity": "low",
+      "subsequent_availability": "low"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 2753,
+    "asset_type": "WILDCARD",
+    "asset_identifier": "*.wordpress.org",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
