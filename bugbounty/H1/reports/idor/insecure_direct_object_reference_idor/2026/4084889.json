@@ -1,0 +1,137 @@
+{
+  "id": 4084889,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MDg0ODg5",
+  "url": "https://hackerone.com/reports/4084889",
+  "title": "end_to_end_encryption: the v1 metadata read accepts a share token for any file ID the owner owns, skipping the v2 share-binding and password checks",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "low",
+  "readable_substate": "Resolved",
+  "created_at": "2026-10-04T15:04:18.884Z",
+  "submitted_at": "2026-10-04T15:04:19.126Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "jakubk",
+    "url": "/jakubk",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/stj402qv8vdsgjxvp8f1b7y5nimu/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 13291,
+    "url": "https://hackerone.com/nextcloud",
+    "handle": "nextcloud",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Nextcloud",
+      "twitter_handle": "nextclouders",
+      "website": "https://nextcloud.com",
+      "about": "Access, share and protect your files, calendars, contacts, communication & more at home and in your enterprise."
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-05T19:23:08.949Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-05T19:23:01.210Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nThe v2 metadata read binds a share token to the share it came from: it rejects a file ID that is\nnot inside the shared folder, and it rejects a password-protected share whose password has not\nbeen entered. The v1 metadata read uses a private helper that does neither, so a caller holding\nany public upload link from an account reads the end-to-end-encryption metadata of **any file ID\nthat account owns** — including E2EE folders the token has nothing to do with.\n\nThe commit that created this asymmetry is the commit that set out to remove it. It routed five of\nthe six v1 endpoints through `AccessManager` and deleted this exact helper from the sibling\ncontroller. It left it in the metadata controller, serving one caller: the read.\n\nAll references are to `nextcloud/end_to_end_encryption` at HEAD `4f1cf73` (2026-10-04).\n\n## The guarded path\n\n```php\nlib/AccessManager.php:41   public function getOwnerId(int $fileId): string {\nlib/AccessManager.php:42       $shareToken = $this->request->getHeader('x-nc-e2ee-share-token') ?: null;\nlib/AccessManager.php:43       if ($shareToken !== null) {\nlib/AccessManager.php:45               $this->share = $this->shareManager->getShareByToken($shareToken);\nlib/AccessManager.php:48           if (!$this->isShareAuthenticated($this->share)) {\nlib/AccessManager.php:49               throw new \\InvalidArgumentException('Share is not authenticated');\nlib/AccessManager.php:52           if ($this->share->getNode()->getId() !== $fileId) {\nlib/AccessManager.php:53               $folder = $this->share->getNode();\nlib/AccessManager.php:55               if ($folder instanceof Folder) {\nlib/AccessManager.php:56                   $child = $folder->getFirstNodeById($fileId);\nlib/AccessManager.php:58               if ($child === null) {\nlib/AccessManager.php:59                   throw new \\InvalidArgumentException('File ID does not belong to the share');\nlib/AccessManager.php:63           return $this->share->getShareOwner();\n```\n\nTwo checks, both load-bearing: the share password at `:48`, and **the file ID belonging to the\nshare** at `:52`-`:59`.\n\n`lib/Controller/MetaDataController.php:72` (the v2 read) uses it:\n\n```php\nlib/Controller/MetaDataController.php:74       $this->accessManager->checkPermissions($id, false);\nlib/Controller/MetaDataController.php:76       $ownerId = $this->accessManager->getOwnerId($id);\n```\n\n## The unguarded path\n\n```php\nlib/Controller/V1/MetaDataController.php:58   #[NoAdminRequired]\nlib/Controller/V1/MetaDataController.php:59   #[E2ERestrictUserAgent]\nlib/Controller/V1/MetaDataController.php:60   public function getMetaData(int $id, ?string $shareToken = null): DataResponse {\nlib/Controller/V1/MetaDataController.php:62       $ownerId = $this->getOwnerId($shareToken);\nlib/Controller/V1/MetaDataController.php:63       $this->metaDataStorage->assertMetadataIsV1($ownerId, $id);\nlib/Controller/V1/MetaDataController.php:64       $metaData = $this->metaDataStorage->getMetaData($ownerId, $id);\n```\n\n`$this->getOwnerId(...)` at `:62` is **not** `AccessManager`. It is the surviving private helper in\nthe same file:\n\n```php\nlib/Controller/V1/MetaDataController.php:204   private function getOwnerId(?string $shareToken = null): string {\nlib/Controller/V1/MetaDataController.php:205       if ($shareToken !== null) {\nlib/Controller/V1/MetaDataController.php:206           $share = $this->shareManager->getShareByToken($shareToken);\nlib/Controller/V1/MetaDataController.php:208           if (!($share->getPermissions() & \\OCP\\Constants::PERMISSION_CREATE)) {\nlib/Controller/V1/MetaDataController.php:209               throw new OCSForbiddenException(\"Can't lock share without create permission\");\nlib/Controller/V1/MetaDataController.php:212           return $share->getShareOwner();\n```\n\nOne permission-bit test, then the owner is returned. **No `isShareAuthenticated`. No comparison\nof `$id` against the share.** `$id` arrives straight from the route path and is used as-is.\n\n**How the caller supplies the token, from your own generated spec.** The two versions take it\nthrough different channels, and `openapi.json` — which `a4ccd42` regenerated — says so:\n\n```\nGET /ocs/v2.php/apps/end_to_end_encryption/api/v1/meta-data/{id}   (v1_meta_data-get-meta-data)\n      param: name='id'                    in='path'\n      param: name='shareToken'            in='query'      <-- v1\nGET /ocs/v2.php/apps/end_to_end_encryption/api/v2/meta-data/{id}   (meta_data-get-meta-data)\n      param: name='id'                    in='path'\n      param: name='x-nc-e2ee-share-token' in='header'      <-- v2\n```\n\nSo the whole request is one GET with two values the caller chooses:\n`GET /ocs/v2.php/apps/end_to_end_encryption/api/v1/meta-data/<any-id-the-owner-owns>?shareToken=<link-token>`.\nThat channel difference is also the mechanical reason the shared check was not simply inherited:\n`AccessManager::getOwnerId` reads the token from the **header** (`lib/AccessManager.php:42`), so\nconverting the v1 read means moving the token from the query string to the header as well — which\nis presumably why this one endpoint was left behind while the other five were converted.\n\n## The deeper layer does not rescue it — it checks the wrong thing\n\n`getMetaData` does validate, one layer down:\n\n```php\nlib/MetaDataStorage.php:46   public function getMetaData(string $userId, int $id): string {\nlib/MetaDataStorage.php:48       $this->verifyOwner($userId, $id);\n```\n\nand `verifyOwner` is:\n\n```php\nlib/MetaDataStorage.php:286   protected function verifyOwner(string $userId, int $id): void {\nlib/MetaDataStorage.php:288       $userFolder = $this->rootFolder->getUserFolder($userId);\nlib/MetaDataStorage.php:293       $node = $userFolder->getFirstNodeById($id);\nlib/MetaDataStorage.php:294       if ($node === null) {\nlib/MetaDataStorage.php:295           throw new NotFoundException('No file for owner with ID ' . $id);\n```\n\nIt asks *\"does this file belong to the owner?\"* — and `$userId` here is already the **share\nowner**, substituted at `:62`. So every file the share owner owns passes. The question it never\nasks is *\"does this file belong to the share?\"* — which is precisely the conjunct `AccessManager`\nadds at `:52`-`:59`.\n\n`assertMetadataIsV1` is not a second guard either; it re-reads the blob and inspects a version\nfield:\n\n```php\nlib/MetaDataStorageV1.php:320   public function assertMetadataIsV1(string $userId, int $id): bool {\nlib/MetaDataStorageV1.php:321       $metadata = $this->getMetadata($userId, $id);\nlib/MetaDataStorageV1.php:324       if (MetaDataVersion::isV1($decodedMetadata['metadata']['version'])) {\n```\n\n## The commit that created this is the commit that set out to remove it\n\n```\na4ccd42   2026-08-27   Ferdinand Thiessen\n          fix: align v1 measures with existing measures on v2 endpoints\n```\n\nIts diff on `lib/Controller/V1/LockingController.php` **removes the identical helper**:\n\n```diff\n-        $ownerId = $this->getOwnerId();\n+            $this->accessManager->checkPermissions($id, true);\n+            $ownerId = $this->accessManager->getOwnerId($id);\n-        $ownerId = $this->getOwnerId();\n+            $this->accessManager->checkPermissions($id, true);\n+            $ownerId = $this->accessManager->getOwnerId($id);\n-    private function getOwnerId(?string $shareToken = null): string {\n-        if ($shareToken !== null) {\n-            $share = $this->shareManager->getShareByToken($shareToken);\n-            if (!($share->getPermissions() & \\OCP\\Constants::PERMISSION_CREATE)) {\n```\n\nSo the maintainer identified this helper as the thing to delete, deleted it from one of the two\nfiles that had it, and converted both of that file's endpoints.\n\n## Census: five of six\n\n| v1 endpoint | routed through `AccessManager` after `a4ccd42`? |\n|---|---|\n| `LockingController::lockFolder` | yes — `:63`, `:64` |\n| `LockingController::unlockFolder` | yes — `:109`, `:110` |\n| `MetaDataController::setMetaData` | yes — `:89` via `assertWriteAccess` |\n| `MetaDataController::updateMetaData` | yes — `:125` |\n| `MetaDataController::deleteMetaData` | yes — `:166` |\n| **`MetaDataController::getMetaData`** | **no — `:62`, the surviving local helper** |\n\nAnd the helper now exists in exactly one place, with exactly one caller:\n\n```\n$ grep -rln 'private function getOwnerId' lib/\nlib/Controller/V1/MetaDataController.php\n\n$ grep -n 'getOwnerId(' lib/Controller/V1/MetaDataController.php\n62:         $ownerId = $this->getOwnerId($shareToken);          <- the read\n197:        return $this->accessManager->getOwnerId($id);        <- the writes, converted\n204:    private function getOwnerId(?string $shareToken = null): string {\n```\n\nLine `197` is inside `assertWriteAccess`, which `a4ccd42` added for the three write endpoints.\nThe two versions of `getOwnerId` now sit **eight lines apart in the same file**, the converted one\nabove the unconverted one.\n\n## The tests that commit added never exercise this branch\n\n`a4ccd42` added 87 lines to `tests/Unit/Controller/MetaDataControllerV1Test.php`. Every call in it\nis:\n\n```php\ntests/Unit/Controller/MetaDataControllerV1Test.php:110       $this->controller->getMetaData($fileId);\ntests/Unit/Controller/MetaDataControllerV1Test.php:112       $response = $this->controller->getMetaData($fileId);\n```\n\nThe second parameter is never passed, so `$shareToken` is `null` in every test and the entire\nshare-token branch at `:205`-`:212` is untested. The tests cover the path where the helper is\nharmless.\n\n## Why it fails open\n\nWith `$shareToken` present the helper returns the owner and the request proceeds. `verifyOwner`\nsucceeds because the file does belong to that owner. Nothing denies, nothing errors, and the\n`catch (\\Exception $e)` at `:66` would convert a failure into `OCSBadRequestException` — but no\nfailure occurs. The permissive path is the quiet one.\n\n## Path exclusivity\n\nFor a file ID **inside** the shared folder, v2 already serves this actor, so v1 adds nothing — and\nI do not claim it does. Two things are reachable only through v1:\n\n1. **A file ID outside the share.** Any other E2EE folder the owner has. v2 rejects it at\n   `AccessManager:59` with `File ID does not belong to the share`; v1 returns it.\n2. **A password-protected share whose password was never entered.** v2 rejects it at\n   `AccessManager:48`; v1 never calls `isShareAuthenticated` — the only two call sites in the\n   whole app are `lib/AccessManager.php:48` and `lib/Controller/MetaDataController.php:338`,\n   neither on the v1 read.\n\n`#[E2ERestrictUserAgent]` at `:59` is not a control in this sense — it matches the User-Agent\nstring against known E2EE clients, and the client sends it.\n\n## Suggested fix\n\nDelete the helper from this file too, exactly as `a4ccd42` deleted it from\n`LockingController.php`, and use the read form of the shared check:\n\n```php\npublic function getMetaData(int $id): DataResponse {\n    try {\n        $this->accessManager->checkPermissions($id, false);\n        $ownerId = $this->accessManager->getOwnerId($id);\n        $this->metaDataStorage->assertMetadataIsV1($ownerId, $id);\n```\n\nThis is byte-for-byte what `lib/Controller/MetaDataController.php:74`-`:76` already does, and it\nremoves the last caller of the helper, so the helper goes with it.\n\n## Impact\n\n## Summary\n\nSomeone holding a public upload link from an account reads the end-to-end-encryption metadata of\nany file ID that account owns — not just the folder they were given. The same request also\nsucceeds on a password-protected link without the password.\n\nThe v2 endpoint rejects both. The v1 endpoint is the same feature for older clients, is still\nrouted, and is the one that answers.\n\n## What the actor is\n\nThe designed recipient of a public upload link (a file drop), who additionally holds any account\non the instance because the v1 read is `#[NoAdminRequired]`. They have no share relationship with\nthe other folders they can now read, and no admin or group-admin rights. Possessing the link token\nis their normal, intended state.\n\n## What they get\n\nFor each file ID they ask for, the stored v1 metadata blob of that E2EE folder. Stated precisely,\nbecause this is what keeps the score honest:\n\n* **the recipient list in cleartext** — the metadata's `sharing` section maps each authorised\n  account's uid to its wrapped key, so the uids themselves are readable. That is who has access\n  to a folder the actor cannot see.\n* **the file count and per-file envelope** — one entry per file, each with its IV and\n  authentication tag, so the size of the folder is readable.\n* **the ciphertext** of the filenames and of the metadata key.\n\nWhat they do **not** get: plaintext filenames or file contents. Those stay encrypted, and the key\nis wrapped to the authorised accounts' public keys. This is a metadata disclosure, which is why I\nscore `C:L` rather than `C:H`.\n\n## Why that matters anyway\n\nEnd-to-end encryption is the one feature whose whole premise is that the server side reveals\nnothing about a folder to anyone not in its recipient set. The `sharing` map is the recipient set.\nHanding it to an unrelated account, selected by a file ID the caller chooses, discloses the\nmembership of folders whose existence the actor should not be able to confirm.\n\nTwo concrete consequences:\n\n* **Enumeration.** The file ID is an integer in the path. An actor with one upload link can walk\n  IDs and, for each one that is an E2EE folder of that owner, learn it exists, how many files it\n  holds, and who can open it. No lockout applies — the v1 metadata read carries no\n  `#[BruteForceProtection]` attribute, while every v2 metadata endpoint does\n  (`lib/Controller/MetaDataController.php:70`, `:109`, `:165`, `:222`, `:273`).\n* **The password on a link stops meaning anything on this path.** An operator who protects a link\n  with a password has, for the v2 read, a working control at `AccessManager:48`. For the v1 read\n  there is no check at all.\n\n## The project's own position on this check\n\nThe checks being bypassed are not my invention and not a hardening suggestion. They are in\n`AccessManager`, they predate the commit in question, and that commit's own subject line is\n*\"align v1 measures with existing measures on v2 endpoints\"*. It converted five of six endpoints\nand deleted this very helper from the sibling controller. The intent is on the record; one\nendpoint did not receive it.\n\n## Stated limits\n\n* **This is not unauthenticated.** The route requires a logged-in account.\n* **Inside the shared folder, v1 adds nothing.** v2 already serves that actor for those file IDs.\n  The finding is the file IDs *outside* the share, and the missing password check.\n* **The payload stays encrypted.** No plaintext filename or file content is disclosed.\n* **The three write endpoints on this controller are guarded** and are not part of this report.",
+  "weakness": {
+    "id": 55,
+    "name": "Insecure Direct Object Reference (IDOR)"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 6901767,
+      "file_name": "nc-e2ee-v1-metadata-read-evidence.zip",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/3xp7j11a7tecy3wx0s9b5ylx7yb1?response-content-disposition=attachment%3B%20filename%3D%22nc-e2ee-v1-metadata-read-evidence.zip%22%3B%20filename%2A%3DUTF-8%27%27nc-e2ee-v1-metadata-read-evidence.zip&response-content-type=application%2Fzip&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQSIFQ4T3Y%2F20261205%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261205T234307Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJGMEQCIHBcvHYKzMqUwGxF7ALpho7hZgRDDSMqdjdD%2FPQqtTNmAiB2lUZrXtYLgi4tVanbzPtszw66ot6FhAt8yxv7XwzzlCq7BQig%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIMYqhjaDe26Ool21F%2FKo8FC7HeT2ryhODDkgtOyPJlUxYXK5s%2FQ2kyjmilo1BLurdqOiZldZdCVAXNq8UAmQjbFzY2KQ8HV0zOz9fRbAmq5gwdmNoi%2FGEsHwy7CKZZPdho3XEMco69r%2Bdhro0lNWveNFUkaUG3h38e9PNW7KTqrSHIpDv3BCSgwtHhq2pXWHINgrV%2BmzlYsv%2B%2Bj56GZ3zh4YG965sNrclad6twVlvnQkdP59IygCzaTPkWoxAlWZjwmWbBuCpDrtqBFmiiMHl1eUI4ZgMAtAmpDdcFBHRcjAjtdffurINcWRnwk1SHLoP9xIQlayIi9JsiDMX1qIaBhsHq939EHGTF%2F9INOrMeN6sDIvwrfP3ytD3iFRBU660%2FHDwI2%2BaF7ltGj%2FSjea2y8KMAva03okrFvT3Jn66%2FJsHmtGiK0VofbIBMDTIpUNeTORWOq9cQUGMwVfBzdx4ZB26ond0hu3RQbM4J%2BmD18U%2BscL94Sinjf1bOHCteBdfqlH34vQyxH1OafVBOEB9M5mr67oJg24%2Foat3Zen8L4sUlDhaOOtOymf6OkNsUyDom5KsYxv4OfVYGE1B93f%2BtXoCB4fbqeObUVMA5rEN%2B6WoMd9qeKAXbXmFje0isvpw4Z%2BndZExqqPB%2BBxWmJBz%2FTjPz5PJO2z0gScF5SHHWessja8inmW3P8PJzyB8qPbFK6rTsp8dPa0GAGQKOAdcBIfljjZcyweq11d38BDEPklAOefekaoKxnujsKNcYXPJgO2KhA3354DJmZ9W6bRVHMgEbQ9vaI1eUKXpC9Vm5v9f2g9bUqXJDzf0BkeDebdkLV465qeskC8lpOCs8mMN3gjyCH2VDy%2FNj7xTn7XU%2B70MCusqB97uBfWbWpT2VDDDDp9LYBjqyAa3amPjwk%2Bz632HpQYCYZHtL5AeWkXs%2BdPJaxILMbdbvP9AdUxrKMz%2BKZ9eq7wW00KJ7sJs7LVRV7uC4FoRB9mxldFv8qIvPYj7DfsSYPqyv5WI%2FqjosuSXaeEhG8sWctB9SANMRmyzcJvrAO6MwtvC%2F7rqeyUpJErOBjp2XpNGfacFa0hTOmjIj4jwp1zcSg68lLlFyIqAe6AoSy1UadtEZymndYNQa%2B%2BCsr4FSSPQ6GL4%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=8e735cf617e8b7e46a249e0fcdcf198672839caeef68148dc6337af6671bff04",
+      "file_size": 4112,
+      "type": "application/zip",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-05T19:23:01.357Z",
+  "allow_singular_disclosure_after": -15606.639399699,
+  "singular_disclosure_allowed": true,
+  "vote_count": 2,
+  "voters": [
+    "jakubk",
+    "2026"
+  ],
+  "severity": {
+    "rating": "low",
+    "score": 3.5,
+    "author_type": "Team",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "low",
+      "user_interaction": "required",
+      "scope": "unchanged",
+      "confidentiality": "low",
+      "integrity": "none",
+      "availability": "none"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 70612,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "nextcloud/end_to_end_encryption",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
