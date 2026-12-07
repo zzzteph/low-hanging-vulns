@@ -1,0 +1,116 @@
+{
+  "id": 4162522,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MTYyNTIy",
+  "url": "https://hackerone.com/reports/4162522",
+  "title": "Restricted Component Repository Configuration Disclosed Through Linked Component API",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "medium",
+  "readable_substate": "Resolved",
+  "created_at": "2026-10-31T13:45:37.312Z",
+  "submitted_at": "2026-10-31T13:45:37.526Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "4upasta",
+    "url": "/4upasta",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/9jc7odp146wnj08h7vr0yth3npi1/ef1e34f95f0c3fdc3fe18e34922cd12b7f8734e968715fcccbd618ace3db6320"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 19468,
+    "url": "https://hackerone.com/weblate",
+    "handle": "weblate",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/019/468/71eb3827ae9f2a388f27bd4b7eefd20bc3ac813c_original.png/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/019/468/71eb3827ae9f2a388f27bd4b7eefd20bc3ac813c_original.png/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "paused",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Weblate",
+      "twitter_handle": "WeblateOrg",
+      "website": "https://weblate.org/",
+      "about": "Weblate is a libre software web-based continuous localization system"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-07T03:18:46.842Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-07T03:18:36.931Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nAn authenticated user who has permission to view a component can retrieve repository configuration belonging to a linked component that they are not authorized to access.\n\nThe issue occurs when a parent component is configured to use another component as its repository source through Weblate's linked repository mechanism (`weblate://`). When the API serializes the parent component, it copies repository settings from the linked target component but checks the `vcs.view` permission against the parent component rather than the linked target.\n\nAs a result, a user who has `vcs.view` permission on the parent component, but does not have that permission on the restricted linked component, can retrieve the linked component's repository configuration through the parent component's API response.\n\nThe direct API request to the restricted target returns HTTP `404`, while the parent component's API response returns HTTP `200` and includes the target's repository settings.\n\nThis behavior was reproduced locally against the source code at the commit listed below.\n\n## Affected Asset\n\n- **Repository:** https://github.com/WeblateOrg/weblate\n- **Tested commit:** `c6238d1cc74cfccbf5bc6d586e9dadbc8c1b22b7`\n- **Declared version:** `2026.11.dev0`\n- **Git description:** `weblate-2026.10.1-1031-gc6238d1cc74`\n- **Affected endpoint:** `GET /api/components/{project_slug}/{component_slug}/`\n\n## Security Preconditions\n\nThe following conditions are required for the demonstrated behavior:\n\n1. An administrator or other authorized user has configured a parent component (A) to use a linked component (B) as its repository source.\n2. Both components belong to the same project in the tested scenario.\n3. Component B is configured as restricted.\n4. The attacker has `vcs.view` permission on component A.\n5. The attacker does not have `vcs.view` permission on component B.\n\nThe attacker does not need to create or modify the linked repository configuration. The demonstrated issue concerns access to an already configured linked component.\n\n## Technical Details\n\nThe issue is in the linked repository serialization path.\n\nThe relevant implementation is in:\n\n- `weblate/api/serializers.py:2067–2079` — `LinkedField` and `RepoField`.\n- `weblate/api/serializers.py:2507–2528` — `ComponentSerializer.to_representation()`.\n- `weblate/trans/models/component.py:599–605` — `LINKED_REPOSITORY_SETTINGS`.\n- `weblate/trans/models/component.py:1138–1146` — the `restricted` field.\n- `weblate/trans/models/component.py:504–511` — `ComponentQuerySet.filter_access()`.\n- `weblate/auth/models.py:1143–1164` — user access helper methods.\n\nDuring serialization of the parent component, Weblate obtains repository settings from the linked target component. However, the permission check for exposing those settings is performed against the parent component.\n\nConceptually, the relevant authorization decision is:\n\n```python\nif user.has_perm(\"vcs.view\", parent_component):\n    # Linked repository settings are included in the response.\n````\n\nThe required authorization check should also account for the linked target component from which the settings originate. Permission to view the parent component should not automatically grant access to repository configuration belonging to a restricted target component.\n\nConsequently, the API response can contain information from component B even though the requesting user cannot access B directly.\n\n## Steps \n\nThe following reproduction was performed in a local test environment using synthetic components and synthetic repository values.\n\n1- Create the test components\n\nCreate two components, A and B, within the same project.\n\nConfigure component A to use component B as its linked repository source.\n\nFor example, the parent component's repository configuration points to:\n\n```text\nweblate://<project>/<target-component>\n```\n\nConfigure component B as restricted.\n\n 2\\. Configure the test user's permissions\n\nCreate an authenticated non-admin user.\n\nGrant the user the required project-level access and `vcs.view` permission on component A.\n\nDo not grant the user `vcs.view` permission on component B.\n\nThe resulting authorization state is:\n\n* `can_access_component(A) = True`\n\n* `can_access_component(B) = False`\n\n* `vcs.view(A) = True`\n\n* `vcs.view(B) = False`\n\n* `Component.objects.filter_access(user)` includes A but excludes B.\n\n 3\\. Verify the direct target request\n\nAuthenticate as the test user and request component B directly:\n\n```http\nGET /api/components/<project>/<component-b>/\n```\n\nObserved result:\n\n```http\nHTTP/1.1 404 Not Found\n```\n\nThis confirms that the user cannot retrieve the restricted target through its direct API endpoint.\n\n 4\\. Request the parent component\n\nUsing the same authenticated user, request component A:\n\n```http\nGET /api/components/<project>/<component-a>/\n```\n\nObserved result:\n\n```http\nHTTP/1.1 200 OK\n```\n\nThe response includes repository configuration copied from the linked target component B, despite the user's lack of `vcs.view` permission on B.\n\nThe reproduced response exposed the following target-component settings:\n\n* `repo`\n\n* `push`\n\n* `branch`\n\n* `push_branch`\n\n* `vcs_params`\n\n* `push_on_commit`\n\n* `push_on_update`\n\n* `commit_pending_age`\n\n* `auto_lock_error`\n\nThe test used synthetic values, including the marker:\n\n```text\nRESTRICTED_B_SYNTHETIC_ONLY\n```\n\nThese values were configured exclusively for the local reproduction.\n\n### 5\\. Verify the before-link baseline\n\nBefore configuring component A to use B as its linked repository source, request A using the same test user.\n\nThe API returns A's own baseline repository settings, including the synthetic marker:\n\n```text\nPUBLIC_A_BASELINE_ONLY\n```\n\nAfter linking A to B, the response changes to include B's synthetic repository settings.\n\nThis before-and-after comparison confirms that the disclosed values originate from the linked target rather than from the parent component's original configuration.\n## Suggested Remediation\n\nApply authorization checks to the component that actually owns the repository settings being serialized.\n\nBefore including linked target repository configuration in the API response, verify that the requesting user is authorized to view the linked target component itself.\n\nIf the user cannot access the linked target, do not serialize its restricted repository settings merely because the user can access the parent component.\n\nThe authorization decision should be enforced at the point where linked settings are copied or exposed, rather than relying exclusively on the parent's `vcs.view` permission.\n\n## Impact\n\nAs an authenticated attacker with access to a parent component, I can bypass the intended component-level access restrictions and retrieve repository configuration belonging to a restricted linked component that I am not authorized to access.\n\nThis exposes repository metadata such as repository URLs, branch information, push configuration, and VCS-specific settings. Such information can assist further reconnaissance by revealing internal repository locations and project structure that should not be accessible to my account.\n\nThe issue allows unauthorized disclosure of restricted component configuration through an otherwise accessible component's API endpoint.",
+  "weakness": {
+    "id": 26,
+    "name": "Improper Access Control - Generic"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [],
+  "allow_singular_disclosure_at": "2026-12-07T03:18:37.114Z",
+  "allow_singular_disclosure_after": -2334.582013419,
+  "singular_disclosure_allowed": true,
+  "vote_count": 1,
+  "voters": [
+    "4upasta"
+  ],
+  "severity": {
+    "rating": "medium",
+    "author_type": "User"
+  },
+  "structured_scope": {
+    "databaseId": 173,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/WeblateOrg/weblate",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
