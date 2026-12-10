@@ -1,0 +1,149 @@
+{
+  "id": 4127368,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MTI3MzY4",
+  "url": "https://hackerone.com/reports/4127368",
+  "title": "CampTix partial refunds (#2185) can be raced: parallel refund requests for one ticket refund the whole order while the other tickets stay valid",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "low",
+  "readable_substate": "Resolved",
+  "created_at": "2026-10-19T10:32:36.071Z",
+  "submitted_at": "2026-10-19T10:32:36.554Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "hackwithrijul",
+    "url": "/hackwithrijul",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/9jvgg5qwt1kfavoavh3r0c8q6lkx/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 55,
+    "url": "https://hackerone.com/wordpress",
+    "handle": "wordpress",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/000/055/f114d1d31f904e3b903cd99a6cf566bb531f8401_original.jpg/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/000/055/f114d1d31f904e3b903cd99a6cf566bb531f8401_original.jpg/0cd97045e55d2b67a8df94e34b1febbbb747582d2a2c7d9b44406a266e7c198b"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "WordPress",
+      "twitter_handle": "wordpress",
+      "website": "https://wordpress.org/",
+      "about": "Beautiful sites of any kind."
+    }
+  },
+  "has_bounty?": true,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": true,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": true,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-10T14:37:10.899Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-10T14:37:04.180Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "**Asset:** `*.wordcamp.org` (WordCamp custom code, `github.com/WordPress/wordcamp.org`, commit `beb2704`)\n**Weakness:** Race Condition / TOCTOU (CWE-362, CWE-367), Business Logic Errors (CWE-840)\n**Severity:** Medium — CVSS 3.1 `AV:N/AC:H/PR:L/UI:N/S:U/C:N/I:H/A:N` = **5.3**\n**Authentication required:** A regular WordPress.org account (the default role that the WordCamp ticketing login gate asks for), plus a paid multi-ticket order on a camp with refunds enabled.\n\n---\n## Summary\n\nThe partial-refund feature merged in #2185 lets a buyer refund some tickets of an order from the self-service refund page. `form_refund_request()` checks which tickets are still active, calls the payment gateway, and only after the gateway answers marks the ticket as refunded. Nothing stops two requests for the same ticket from running at the same time: there is no lock, no nonce and no \"refund pending\" state, and the Stripe idempotency key is random per call. If the buyer sends N refund requests for one ticket in parallel, each request passes the check and sends its own partial refund to Stripe. Stripe accepts partial refunds until the whole charge is returned. The buyer gets the full order amount back, and the other N-1 tickets stay valid (`publish`).\n\n## Root cause\n\n`public_html/wp-content/plugins/camptix/camptix.php`\n\n1. `form_refund_request()` (line 5660) loads the order's attendees that are still `publish`/`pending` (~5694), filters them by the posted `tix_refund_attendee_ids[]`, and calls `refund_attendees_partially()` (~5791).\n2. `refund_attendees_partially()` (6074) calls the gateway: `$payment_method_obj->payment_refund_partial( $transaction['payment_token'], $amount, ... )`. This is a network round-trip to Stripe/PayPal.\n3. Only then does `partial_refund_result()` (6115) set `$attendee->post_status = 'refund'`.\n\nThe time between step 1 and step 3 is the gateway call. During that window, every concurrent request still sees the ticket as `publish`.\n\n`public_html/wp-content/plugins/camptix/addons/payment-stripe.php:934`:\n```php\n$idempotency_token = md5( 'tix-idempotency-token' . $payment_token . time() . rand( 1, 9999 ) );\n```\nBecause the key is random on every call, Stripe treats each parallel request as a new refund instead of collapsing duplicates. Stripe allows multiple partial refunds on one charge until the sum reaches the charged amount, so it caps the loss at the order total and nothing below that.\n\n## Steps to reproduce (local lab: WordCamp code at `beb2704`, CampTix + Stripe addon)\n\nThe test runs against a local copy because reproducing it live would mean taking money from a real WordCamp. The Stripe API is replaced by a small mock (`lab-mock-stripe.php`) that behaves like Stripe's `/v1/refunds`: it stores refunds per charge and rejects any refund that would go over what is left of the charge (atomic check). The mock adds 1.5 s of latency to imitate a gateway round-trip.\n\nSetup: a camp with **refunds enabled**, Stripe as the payment method, and a ticket priced $50. As user `buyer` (subscriber), buy an order of **2 tickets** ($100). Note the order's `tix_access_token` and the ID of one attendee (A).\n\n1. Log in as the buyer and send N parallel refund requests for attendee A only:\n```\nPOST /tickets/?tix_action=refund_request&tix_access_token=<ACCESS_TOKEN> HTTP/1.1\nHost: <camp>\nCookie: <buyer's wordpress_logged_in cookie>\nContent-Type: application/x-www-form-urlencoded\n\ntix_refund_request_submit=1&tix_refund_request_confirmed=1&tix_refund_request_reason=race&tix_refund_attendee_ids[]=<A>\n```\nScript used (`BL1_partial_refund_race.sh <access_token> <A> <N>`):\n```bash\nfor i in $(seq 1 $N); do\n  curl -s -b jar.txt -o r$i.html -X POST \\\n    \"$B/tickets/?tix_action=refund_request&tix_access_token=$TOKEN\" \\\n    --data \"tix_refund_request_submit=1&tix_refund_request_reason=race&tix_refund_request_confirmed=1&tix_refund_attendee_ids[]=$A\" &\ndone; wait\n```\n\n2. Results (2026-10-19, reproduced in two separate runs):\n\n| Run | Order | Parallel requests (all for ticket A) | Refunded by \"Stripe\" | Tickets still valid |\n|---|---|---|---|---|\n| 1 | 2 × $50 = $100 | 2 | 2 × $50 = **$100** | 1 (attendee 12 `publish`) |\n| 2 | 3 × $50 = $150 | 3 | 3 × $50 = **$150** | 2 (attendees 16, 17 `publish`) |\n\nEvery request returned \"The selected tickets have been successfully refunded.\" Mock Stripe ledger (run 1 and run 2), with a different idempotency key for each refund:\n```\ncharge             amount  idem_key\nch_lab_335a5451b1  5000    2f1ef556024ccc0895b98b554441016e\nch_lab_335a5451b1  5000    b5d9c8f3ac66fd0ac647252c15719918\nch_lab_f1b1e095a1  5000    02160847d31c451b0959a89b4abda910\nch_lab_f1b1e095a1  5000    f7eb2dc307efe0f54c9ddf2300b598ab\nch_lab_f1b1e095a1  5000    5adf925e6cd8fa7db9b1cfc6d0bb042c\n```\nCampTix database afterwards: attendee 11 / 15 = `refund`, attendees 12, 16, 17 = `publish`. Each refunded attendee also has duplicate `tix_refund_amount` / `tix_refund_transaction_id` rows, one per racing request.\n\n3. **Control:** sending the same request again **one at a time** after the first refund returns \"Can not refund the transaction at this time.\" and no money moves. The over-refund happens only when requests overlap.\n\n\n\n## Remediation\n\n1. Serialize refunds per order before calling the gateway: take an order-level lock (e.g. `wp_cache_add( \"tix_refund_lock_{$payment_token}\", 1, '', 60 )` or `add_option`/`INSERT ... ON DUPLICATE` on a unique key, both atomic), re-read the attendees' status after taking the lock, and release it after `partial_refund_result()`.\n2. Mark the selected attendees with an intermediate state (e.g. `refund-pending`) atomically *before* the gateway call, and refuse requests for attendees already in that state.\n3. Use a deterministic Stripe idempotency key for each logical refund, e.g. `md5( $payment_token . '|' . implode( ',', $attendee_ids ) )`, so duplicate requests are collapsed by Stripe even if they get past the lock.\n4. Add a nonce to the refund form so a request can't be replayed blindly.\n\n## Supporting material\n\n- Lab evidence: `BL1_partial_refund_race_lab.txt` (ledger + post status + meta after each run)\n- Race driver: `BL1_partial_refund_race.sh`\n- Stripe mock used in the lab: `lab-mock-stripe.php` (stores refunds per charge, rejects refunds above the remaining amount)\n\n## Impact\n\n- **Direct money loss for the event:** a buyer pays for N tickets, gets all N refunded, and keeps N-1 valid tickets. With the per-order limit of 10 tickets per type, one order can give up to 9 free tickets. The buyer can repeat this with more orders.\n- **Wrong accounting:** CampTix records a single ticket's refund, so the Ticket Revenue report still counts the other tickets as paid. Organizers would only notice the gap when reconciling Stripe payouts against CampTix.\n- **Requirements, stated honestly:** a regular logged-in WordPress.org account (the default role, which the WordCamp ticket gate already requires), a paid order of 2+ tickets, and self-service refunds enabled on that camp (off by default, turned on per camp before its refund deadline). Winning the race takes only a few parallel requests, because the window is a full gateway round-trip.\n- Not tested on a live WordCamp: that would take real money from a real event. The PayPal addon (`addons/payment-paypal.php`, `payment_refund_partial()`) goes through the same `form_refund_request()` flow, but only Stripe was tested.",
+  "weakness": {
+    "id": 65,
+    "name": "Business Logic Errors"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7032056,
+      "file_name": "BL1_partial_refund_race_lab.txt",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/tvdri2izvzklofhgcevj9zaw1zzq?response-content-disposition=attachment%3B%20filename%3D%22BL1_partial_refund_race_lab.txt%22%3B%20filename%2A%3DUTF-8%27%27BL1_partial_refund_race_lab.txt&response-content-type=text%2Fplain&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQQ2ALJ2EP%2F20261210%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261210T214758Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEE0aCXVzLXdlc3QtMiJGMEQCIAKLN50uEQ2BsRW17rxhjtnsv6Xg0%2BlAr9wd5wJlfqmDAiBXBr9HzBgBJfD0T%2FsTXyPtMFYySlxd%2BLzwckrpZfybMCqyBQgVEAMaDDAxMzYxOTI3NDg0OSIMjWMqZl%2FwKwz7ufEmKo8F%2BhdbBlk2kmNL9L%2Bln%2BHqeYzKm6XIjpZGo9ItT%2BEeWba8QwF9JmCQhF88JyvxOR3ewbOFysY0sQ%2F5jJs4mpEqy90kQS945X09k2K6EWGCWaQZ1fhiWg4AfbUUfjNJWaOhPa9hJJRpnlWIl1cjrI0bLWGBjyIcXbPtJJQaHET73H9W5TVjWCRTMS9sAz2dxJnZvdeimTGwYNeGTrU%2BR%2F7v6uzJKKyFYChZVwXPVltOpfjQz2IOg%2FyWx%2B%2F4KeRAl%2FoyYXtWx4ta6nLYeUeXl0DgtKJidFxiOelmpGLmVOcS4pwF3r%2FloiKD0tp03naaz1riHIc5gMLikiwHmM1JOW5bzwbnB44QRNyG0wfGCZPQSuilFywdU8fvNIsoNw4s9FdBIeXBNknEJ5XxNHyMrNrWxnQUzmFyJVgBMdonX8wV9YvAgOveNWsQ5dlgaSbCa9o4DrRIrMSlDIW7mpomQWCol72ytr1MD3gLPhllyyXdqw9b1IbWdCtsloECGDNaXCE2SpzNS9E7spgYJe1LRkYNQy%2FEIG9xjmF%2BhWTTNadHJacRT7HdZFM2lqxo8L5U4kINbFFv2ppXtD8kOtxshcHTf5WqjCqZHReVSxxQ7bWwVthjq8HgchCODERjY%2Bzutzm62QSgNZgwfidK67ePm4ErJcgNZAXj%2B47UXT7jsYMg%2Fhui%2BmXeIj%2B%2BqlWijeTTtndoCdB8cWXK%2BQV370JyBWKkSJSi4pe1hyDqEAkiSjf6w4JZETMdeURfXAgKMs1Dp1gpdGBTimzCcp0IDDI9upQXr%2BUVvZdhPeH6FC1fRw%2Fsj8IaWmrVkA3QHqmHrX1iSS2r1Z4%2Bt%2BVOSu95v6GAvuK1KcSU63Z0rv3WDIZ5VQ1sMTC1mOzYBjqyAYwbtSxwTzquhtsFd4gQyFnXgEY02S6isKfXihPxG0S2%2FYidNw3M39CQfeYzfMNbgPeqIPWlg2fKv91usvQ11I%2FbMloRub1LlYbajoEFWNmU5tTeE%2FaE72845uyKlNguR53VKjrD6%2BbVTefzrHt1omqhqCWD1iGll7NNVxPIDuF2MdL%2BZbctQUfEsvAyVGoer95j%2FXLjlymDKOmO0w80es8mJFa0t5dRdlDT%2FZ%2FC2lDMyAw%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=82e379e7da54180c413264bbf89e4232f12cf101d0b95e136142f020880c7624",
+      "file_size": 1346,
+      "type": "text/plain",
+      "moderated": null
+    },
+    {
+      "id": 7032057,
+      "file_name": "BL1_partial_refund_race.sh",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/c7xoj1rc08xzpdhutbng4kcggvha?response-content-disposition=attachment%3B%20filename%3D%22BL1_partial_refund_race.sh%22%3B%20filename%2A%3DUTF-8%27%27BL1_partial_refund_race.sh&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQQ2ALJ2EP%2F20261210%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261210T214758Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEE0aCXVzLXdlc3QtMiJGMEQCIAKLN50uEQ2BsRW17rxhjtnsv6Xg0%2BlAr9wd5wJlfqmDAiBXBr9HzBgBJfD0T%2FsTXyPtMFYySlxd%2BLzwckrpZfybMCqyBQgVEAMaDDAxMzYxOTI3NDg0OSIMjWMqZl%2FwKwz7ufEmKo8F%2BhdbBlk2kmNL9L%2Bln%2BHqeYzKm6XIjpZGo9ItT%2BEeWba8QwF9JmCQhF88JyvxOR3ewbOFysY0sQ%2F5jJs4mpEqy90kQS945X09k2K6EWGCWaQZ1fhiWg4AfbUUfjNJWaOhPa9hJJRpnlWIl1cjrI0bLWGBjyIcXbPtJJQaHET73H9W5TVjWCRTMS9sAz2dxJnZvdeimTGwYNeGTrU%2BR%2F7v6uzJKKyFYChZVwXPVltOpfjQz2IOg%2FyWx%2B%2F4KeRAl%2FoyYXtWx4ta6nLYeUeXl0DgtKJidFxiOelmpGLmVOcS4pwF3r%2FloiKD0tp03naaz1riHIc5gMLikiwHmM1JOW5bzwbnB44QRNyG0wfGCZPQSuilFywdU8fvNIsoNw4s9FdBIeXBNknEJ5XxNHyMrNrWxnQUzmFyJVgBMdonX8wV9YvAgOveNWsQ5dlgaSbCa9o4DrRIrMSlDIW7mpomQWCol72ytr1MD3gLPhllyyXdqw9b1IbWdCtsloECGDNaXCE2SpzNS9E7spgYJe1LRkYNQy%2FEIG9xjmF%2BhWTTNadHJacRT7HdZFM2lqxo8L5U4kINbFFv2ppXtD8kOtxshcHTf5WqjCqZHReVSxxQ7bWwVthjq8HgchCODERjY%2Bzutzm62QSgNZgwfidK67ePm4ErJcgNZAXj%2B47UXT7jsYMg%2Fhui%2BmXeIj%2B%2BqlWijeTTtndoCdB8cWXK%2BQV370JyBWKkSJSi4pe1hyDqEAkiSjf6w4JZETMdeURfXAgKMs1Dp1gpdGBTimzCcp0IDDI9upQXr%2BUVvZdhPeH6FC1fRw%2Fsj8IaWmrVkA3QHqmHrX1iSS2r1Z4%2Bt%2BVOSu95v6GAvuK1KcSU63Z0rv3WDIZ5VQ1sMTC1mOzYBjqyAYwbtSxwTzquhtsFd4gQyFnXgEY02S6isKfXihPxG0S2%2FYidNw3M39CQfeYzfMNbgPeqIPWlg2fKv91usvQ11I%2FbMloRub1LlYbajoEFWNmU5tTeE%2FaE72845uyKlNguR53VKjrD6%2BbVTefzrHt1omqhqCWD1iGll7NNVxPIDuF2MdL%2BZbctQUfEsvAyVGoer95j%2FXLjlymDKOmO0w80es8mJFa0t5dRdlDT%2FZ%2FC2lDMyAw%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=82be6e6368ac0338214dca05e9c5f6f9aa84698fcf43f8b66a0789cfab3445a1",
+      "file_size": 873,
+      "type": "application/x-sh",
+      "moderated": null
+    },
+    {
+      "id": 7032067,
+      "file_name": "lab-mock-stripe.php",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/phxuamnvgw25y6rbatldqensnrwa?response-content-disposition=attachment%3B%20filename%3D%22lab-mock-stripe.php%22%3B%20filename%2A%3DUTF-8%27%27lab-mock-stripe.php&response-content-type=text%2Fx-php&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQQ2ALJ2EP%2F20261210%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261210T214758Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEE0aCXVzLXdlc3QtMiJGMEQCIAKLN50uEQ2BsRW17rxhjtnsv6Xg0%2BlAr9wd5wJlfqmDAiBXBr9HzBgBJfD0T%2FsTXyPtMFYySlxd%2BLzwckrpZfybMCqyBQgVEAMaDDAxMzYxOTI3NDg0OSIMjWMqZl%2FwKwz7ufEmKo8F%2BhdbBlk2kmNL9L%2Bln%2BHqeYzKm6XIjpZGo9ItT%2BEeWba8QwF9JmCQhF88JyvxOR3ewbOFysY0sQ%2F5jJs4mpEqy90kQS945X09k2K6EWGCWaQZ1fhiWg4AfbUUfjNJWaOhPa9hJJRpnlWIl1cjrI0bLWGBjyIcXbPtJJQaHET73H9W5TVjWCRTMS9sAz2dxJnZvdeimTGwYNeGTrU%2BR%2F7v6uzJKKyFYChZVwXPVltOpfjQz2IOg%2FyWx%2B%2F4KeRAl%2FoyYXtWx4ta6nLYeUeXl0DgtKJidFxiOelmpGLmVOcS4pwF3r%2FloiKD0tp03naaz1riHIc5gMLikiwHmM1JOW5bzwbnB44QRNyG0wfGCZPQSuilFywdU8fvNIsoNw4s9FdBIeXBNknEJ5XxNHyMrNrWxnQUzmFyJVgBMdonX8wV9YvAgOveNWsQ5dlgaSbCa9o4DrRIrMSlDIW7mpomQWCol72ytr1MD3gLPhllyyXdqw9b1IbWdCtsloECGDNaXCE2SpzNS9E7spgYJe1LRkYNQy%2FEIG9xjmF%2BhWTTNadHJacRT7HdZFM2lqxo8L5U4kINbFFv2ppXtD8kOtxshcHTf5WqjCqZHReVSxxQ7bWwVthjq8HgchCODERjY%2Bzutzm62QSgNZgwfidK67ePm4ErJcgNZAXj%2B47UXT7jsYMg%2Fhui%2BmXeIj%2B%2BqlWijeTTtndoCdB8cWXK%2BQV370JyBWKkSJSi4pe1hyDqEAkiSjf6w4JZETMdeURfXAgKMs1Dp1gpdGBTimzCcp0IDDI9upQXr%2BUVvZdhPeH6FC1fRw%2Fsj8IaWmrVkA3QHqmHrX1iSS2r1Z4%2Bt%2BVOSu95v6GAvuK1KcSU63Z0rv3WDIZ5VQ1sMTC1mOzYBjqyAYwbtSxwTzquhtsFd4gQyFnXgEY02S6isKfXihPxG0S2%2FYidNw3M39CQfeYzfMNbgPeqIPWlg2fKv91usvQ11I%2FbMloRub1LlYbajoEFWNmU5tTeE%2FaE72845uyKlNguR53VKjrD6%2BbVTefzrHt1omqhqCWD1iGll7NNVxPIDuF2MdL%2BZbctQUfEsvAyVGoer95j%2FXLjlymDKOmO0w80es8mJFa0t5dRdlDT%2FZ%2FC2lDMyAw%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=6a07592ceedc1f8e8f77e16f8f23e09dc36a3906bf815a0e6e3141330ce8bbce",
+      "file_size": 2799,
+      "type": "text/x-php",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-10T14:37:04.405Z",
+  "allow_singular_disclosure_after": -25853.906657733,
+  "singular_disclosure_allowed": true,
+  "vote_count": 9,
+  "voters": [
+    "zy9ard3",
+    "2026",
+    "hexa34",
+    "hackwithrijul",
+    "p1nnamb0",
+    "hezark",
+    "affan151",
+    "jayavardhan_",
+    "littlegoat0909"
+  ],
+  "severity": {
+    "rating": "low",
+    "author_type": "Team"
+  },
+  "structured_scope": {
+    "databaseId": 2756,
+    "asset_type": "WILDCARD",
+    "asset_identifier": "*.wordcamp.org",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
