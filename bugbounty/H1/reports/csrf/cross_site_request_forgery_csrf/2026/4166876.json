@@ -1,0 +1,204 @@
+{
+  "id": 4166876,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MTY2ODc2",
+  "url": "https://hackerone.com/reports/4166876",
+  "title": "CSRF Protection Bypass Allows Bulk Mailbox Purge via Tokenless GET Requests in Roundcube 1.7.5",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "medium",
+  "readable_substate": "Resolved",
+  "created_at": "2026-11-02T09:18:18.417Z",
+  "submitted_at": "2026-11-02T09:18:18.829Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "threalwinky",
+    "url": "/threalwinky",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/o8y6z0zitoi8xdpxsr34701chwoo/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 13291,
+    "url": "https://hackerone.com/nextcloud",
+    "handle": "nextcloud",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/hsgut1vi1cv8housqai9cm9383yx/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Nextcloud",
+      "twitter_handle": "nextclouders",
+      "website": "https://nextcloud.com",
+      "about": "Access, share and protect your files, calendars, contacts, communication & more at home and in your enterprise."
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-16T09:11:52.303Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-16T09:11:51.200Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nRoundcube Webmail 1.7.5 can process the `folder_purge` action without a valid CSRF token when the request has an empty POST body and `use_secure_urls` is disabled by default.\n\nThe mail task initializes its current IMAP folder from `_mbox`, which can be supplied in the query string. The purge handler reads `_mbox` from POST only, so it receives an empty value. The IMAP storage layer interprets that empty source mailbox as the current folder and moves the full `1:*` message range to Trash.\n\n## Technical Details\n\n`rcmail::action_handler()` invokes request validation without passing a request mode. The method defaults to `INPUT_POST`:\n\n```php\n// CSRF prevention\n$this->request_security_check();\n\n...\n\npublic function request_security_check($mode = rcube_utils::INPUT_POST)\n{\n    if (!$this->check_request($mode)) {\n        // ...\n    }\n}\n```\n\nIn `rcube::check_request()`, an empty POST returns success before the normal `_token` comparison:\n\n\n```php\npublic function check_request($mode = rcube_utils::INPUT_POST)\n{\n    // skip empty requests\n    if (($mode == rcube_utils::INPUT_POST && empty($_POST))\n        || ($mode == rcube_utils::INPUT_GET && empty($_GET))\n    ) {\n        return true;\n    }\n\n    // default method of securing requests\n    $token = rcube_utils::get_input_value('_token', $mode);\n    if (empty($_COOKIE[ini_get('session.name')]) || $token !== $sess_tok) {\n        $this->request_status = self::REQUEST_ERROR_TOKEN;\n        return false;\n    }\n```\n\n\nThe dispatcher runs the task's index handler before dispatching the requested action:\n\n```php\n$task_handler = new $task_class();\n$task_handler->run();\n\n...\n\n$handler = new $class();\nif (!$handler->checks()) {\n    break;\n}\n$handler->run($this->action_args);\n```\n\nThe mail index handler calls `init_env()`. That method reads `_mbox` from GET, POST, cookie input and sets the selected mailbox as the current IMAP folder:\n\n```php\n// init environment - set current folder, page, list mode\nself::init_env();\n\n...\n\n$mbox = rcube_utils::get_input_string('_mbox', rcube_utils::INPUT_GPC, true);\n\nif (!strlen($mbox)) {\n    $mbox = isset($_SESSION['mbox']) && strlen($_SESSION['mbox']) ? $_SESSION['mbox'] : 'INBOX';\n}\n\n$rcmail->storage->set_folder($_SESSION['mbox'] = $mbox);\n```\n\nThen, `_mbox=INBOX` in the query string selects INBOX before `folder_purge` runs.\n\n\nThe purge handler reads `_mbox` from POST only. When POST is empty, it passes an empty source mailbox to `move_message()`:\n\n```php\n$rcmail = rcmail::get_instance();\n$storage = $rcmail->get_storage();\n$delimiter = $storage->get_hierarchy_delimiter();\n$mbox = rcube_utils::get_input_string('_mbox', rcube_utils::INPUT_POST, true);\n\n// otherwise move to Trash\nelse {\n    $success = $storage->move_message('1:*', $trash_mbox, $mbox);\n    $delete = false;\n}\n```\n\nThe IMAP implementation treats an empty source mailbox as the current folder:\n\n```php\npublic function move_message($uids, $to_mbox, $from_mbox = '')\n{\n    if (!strlen($from_mbox)) {\n        $from_mbox = $this->folder;\n    }\n```\n\nSince the mail task has already set the current folder from `_mbox`, the `1:*` range applies to every message in that folder and the handler moves them to Trash.\n\n## PoC\n\nStep 1: Prepare a Roundcube account which contains a test message.\n\n{F7164385}\n\nStep 2: Host the CSRF payload on a different origin:\n\n```html\n<script>\n  window.location = \"http://localhost:8000/?_task=mail&_action=folder_purge&_mbox=INBOX\";\n</script>\n```\n\n{F7164229}\n\nStep 3: While still authenticated in the account, open the CSRF page:\n\nBefore:\n\n{F7164236}\n\nAfter:\n\n{F7164238}\n\n\n{F7164241}\n\n{F7164242}\n\n-> The Roundcube request returned HTTP 404, but the message was moved from INBOX to Trash.\n\n## Impact\n\nAn attacker who can induce an authenticated user to make the request may cause all messages in a selected mailbox to be moved to Trash. This can disrupt access to important messages and may lead to permanent loss if the Trash is later emptied or cleaned by a retention policy. The demonstrated behavior modifies mailbox contents, it does not disclose message contents or expose the user's credentials.",
+  "weakness": {
+    "id": 45,
+    "name": "Cross-Site Request Forgery (CSRF)"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7164213,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/agmrcf4pbbm6bjnpq8lsldl1316k?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=f8c0b75f4b28e8b4f3497f5e6f0b75e170546ca89fa0f87bec20bb5f0fc4ff9b",
+      "file_size": 112449,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164229,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/4c8q5mle32k05o6kneaipas3zml9?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=7cb05a94c4fb8a3a5188ab74b5b6f035d4c09ddc292fa7d2e3f237b5cce0b90c",
+      "file_size": 30035,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164236,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/1zb5nv400j2apga3gnqf8rz1gekq?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=42f4cfe47f618c2390e9874cf482f08467ba3d35d976c52368c72ddf3db7e7ae",
+      "file_size": 40524,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164238,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/z8vp2czud7n354q5ep6tu9parltu?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=13ad92b1030f0983cea26340ee21cea0f757093cdfadf5bc53ea2430c42de43c",
+      "file_size": 39036,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164240,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/k4befezpmj9agzpt4lazm5tcqsg3?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=c4ed76c0c6ac4ad0046afdcd3f426f625d0ce5cdae1ead7e37655137e6a412c5",
+      "file_size": 39036,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164241,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/5rz6mgwpcxb2rx291p35813yc3iw?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=e506f04560060287375583f2b427e775bcdf38b707731299d8b217ad092f7baa",
+      "file_size": 33409,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164242,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/vmipe4wo1dtccek0oa563krg8snm?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=be3d8aaab0641539f8cff391067266f089fee737c72bbd7d57fd521c9c621ab8",
+      "file_size": 36321,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164266,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/2ivrasfij3m50tcvauh7usvi0rcu?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=f0c2b5164275c1ab81bf006567d3d87b77696751ac8d25133a5e6d567389fccb",
+      "file_size": 268650,
+      "type": "image/png",
+      "moderated": false
+    },
+    {
+      "id": 7164385,
+      "file_name": "image.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/s0d00yhk8rhwmdh4e9bpep7yswtm?response-content-disposition=attachment%3B%20filename%3D%22image.png%22%3B%20filename%2A%3DUTF-8%27%27image.png&response-content-type=image%2Fpng&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4AIL7XOO%2F20261216%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261216T174428Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjENf%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIGCOCSfWuWsFxSZRtNNbyfADmOnjjCIXCWIhyB1EfMkrAiEAlabaAk7IhFR8mz2SbxzlzNzNbCXadKb8qiTvx6YKlHcqugUIoP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDAvXrLdDaIsuV05KjiqOBTu8qOGOrwDrNUNFlnjdbByAtzpyTAk%2FS%2Bo%2FdrbXT5GJa6wNGUInhpTl095cf9T4MyU%2FL8jtDRET%2B21ESfji0V%2B%2FTp%2FSPXatq7YQSENglWkdeLXQRztOPuyk3Db7vqqV4wLeenGfM5RDbBKxkGhwcnG1vS1D%2BR%2FoCGhIvow80xDVMty%2Bh6T3u%2BilOnoi6sIFK9HB%2Bi6UJFNyoOhAvfvS5umS0j7Cejy1UO6zlb3lvgMT5keSbdAcDDoTFd%2BUIxN%2FAD%2FxKVBt2aX1VbMQWswOLxHI0kQijsKkMYBQKWv1sBzJNeR0CN%2BrySnd2ktRjkJQ4E6v6Y5AnndN8JhqGpDzisJs80mNO7Hu4wocZq7s1YA4fe6WFenr5HEusmyQC6JJkIpV4sTTRi39%2BlZ8EoVvFSXXoGXlPTvXzNionU8MVxO63nQAp%2BJzEsAG4Vvo3BNma9%2FXM%2FJcol8XdVekP%2FSkJKsIL9YhFAu%2B2t1WoMNtks9uADvG%2BSws9Td7HIBHh3SfFO91E%2BVoRrRMMxTYrEOcuLPOAcZlRZxBhtbMGpA4LvKO5lH0c5aqjijsjOVOVVavOi9TaQil3LErqXAYLDLIVHCh6vY%2BdBo5db%2FV2dTD2gS4KigS2xzR7lviZuUugeV79BR1qfOSgGG23GUl%2BLxquyOuzHSuPFlVg%2F9R%2F8%2BUceIwwxWNtyDcaOXR4mlmiaU4GuNHTkW5%2FZo8PrLJSIJiwRfNm4VSoheBMpbnDCJN4PH33aRTuJx09%2FyQEwKPqv4LN8ZEiBfSXU%2B3RaUCfGKvvCVKpZEK9EqrQhZBevx0bXxRKfiuaXGlgYroh2kdYGDgYWYjisIltN4YUgeweOgohvMba8AtXhjVGielzkct%2FjC304rZBjqxAQLPc10Z1IS%2BsojzHwqBE%2BLbBS1yjZDSnL33DoeAH3VyMGh3QdAqUxriDIndFM%2FSbCNfAMlcQCrjF%2FE5SGIKK%2FJilpSS1%2Fd0miTcgKeK4kG8S6CBh1yVQBBQI1HPNiv8XY%2FmEoW4tDMfJWIJhPsNfVkYu8%2FAKeqaKnYyE%2BADzKI7SvmJCqTIOEOmUJWG0BhMiZb65BfOOT0amcdRGlQHv12OE5TfrE1xk2DzSf9Q6n5VyA%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=e4029297028dac901ca68c827efe3a47bf12d7be8434ebacf4fb7a4c3c1bfa18",
+      "file_size": 97058,
+      "type": "image/png",
+      "moderated": false
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-16T09:11:51.459Z",
+  "allow_singular_disclosure_after": -30757.274086877,
+  "singular_disclosure_allowed": true,
+  "vote_count": 5,
+  "voters": [
+    "threalwinky",
+    "ahmed_xyz",
+    "dcraig4013",
+    "nihi5627",
+    "adheee"
+  ],
+  "severity": {
+    "rating": "medium",
+    "score": 5.4,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "none",
+      "user_interaction": "required",
+      "scope": "unchanged",
+      "confidentiality": "none",
+      "integrity": "low",
+      "availability": "low"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 565457,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/roundcube/roundcubemail",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
