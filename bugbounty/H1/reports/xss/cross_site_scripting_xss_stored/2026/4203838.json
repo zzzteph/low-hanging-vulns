@@ -1,0 +1,132 @@
+{
+  "id": 4203838,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MjAzODM4",
+  "url": "https://hackerone.com/reports/4203838",
+  "title": "Unauthenticated Stored XSS via SVG Thumbnail Proxy on api.openverse.org",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "high",
+  "readable_substate": "Resolved",
+  "created_at": "2026-11-14T21:21:28.009Z",
+  "submitted_at": "2026-11-14T21:21:28.476Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "dark_river",
+    "url": "/dark_river",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/qka2cqt17z80a4c8vh6jlsmneq2n/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 55,
+    "url": "https://hackerone.com/wordpress",
+    "handle": "wordpress",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/000/055/f114d1d31f904e3b903cd99a6cf566bb531f8401_original.jpg/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/000/055/f114d1d31f904e3b903cd99a6cf566bb531f8401_original.jpg/0cd97045e55d2b67a8df94e34b1febbbb747582d2a2c7d9b44406a266e7c198b"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "WordPress",
+      "twitter_handle": "wordpress",
+      "website": "https://wordpress.org/",
+      "about": "Beautiful sites of any kind."
+    }
+  },
+  "has_bounty?": true,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": true,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-17T14:23:39.810Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-17T14:23:39.014Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Title\n\nStored XSS on api.openverse.org via the image thumbnail proxy reflecting attacker-controlled SVG content with upstream Content-Type (/v1/images/{identifier}/thumb/)\n\n## Severity classification\n\nHigh\n\nWeakness: CWE-79 (Improper Neutralization of Input During Web Page Generation — Stored Cross-site Scripting)\n\n## Affected version / reproduction environment\n\n- WordPress/openverse `main` at commit `4ef0a8431f774d260b061a0271a2f4fa87a5c05a` (2026-11-14), and all API releases since the \"serve original SVG\" thumbnail path was introduced via PR #2422 (fix for issue #2397, June 2023).\n- Affects the deployed `api.openverse.org` service; verified dynamically against a local build of the current `main`.\n\n## Vulnerable code locations\n\n`api/api/utils/image_proxy/__init__.py:84-85` — for SVG extensions the proxy selects the raw DB-stored media URL as the upstream target:\n\n```python\nelif ext in ORIGINAL_TYPES:  # {\"svg\"}\n    return media_info.image_url, {}, headers\n```\n\n`api/api/utils/image_proxy/__init__.py:269-278` — the upstream response body and the upstream-controlled Content-Type are reflected verbatim to the client:\n\n```python\ncontent_type = upstream_response.headers.get(\"Content-Type\")\ncontent = await upstream_response.content.read()\nreturn HttpResponse(content, status=status_code, content_type=content_type)\n```\n\n`api/api/utils/image_proxy/extension.py` — `get_image_extension()` derives `ext` from the URL path or, failing that, from a HEAD request's Content-Type; both values come from the provider-hosted file.\n\n`api/api/views/image_views.py` (`get_image_proxy_media_info`) and `api/api/models/mixins.py:125` — `Image.url` is an unvalidated `TextField` populated at ingestion time from provider APIs; no scheme/host/content validation is applied anywhere before the outbound fetch or the reflection.\n\nEndpoint trigger: `api/api/views/media_views.py` (`thumbnail_action`, `url_path=\"thumb\"`), anonymous (no permission gate; only throttles).\n\n## Root cause\n\nThe thumbnail proxy treats the DB-stored provider URL, the upstream response body, and the upstream response headers as trusted. For SVG files it streams the provider's file to the client unchanged, including the provider's Content-Type header, and adds no content-safety controls: no `Content-Disposition`, no `Content-Security-Policy`, no SVG sanitization, and no outbound URL validation (scheme/host/IP allowlist) anywhere in the request path.\n\nProvider content is attacker-influenceable by design — open content providers (e.g. PhyloPic, whose provider script `catalog/dags/providers/provider_api_scripts/phylopic.py` stores user-submitted `sourceFile` URLs as `Image.url`) accept user-submitted files, and openverse ingests them verbatim. An attacker who submits a scripted SVG to such a provider and gets it indexed obtains persistent JavaScript execution on the `api.openverse.org` origin whenever anyone navigates to that item's thumbnail URL. The frontend code explicitly treats provider-supplied strings as untrusted (`escapeHtml` in `frontend/shared/utils/attribution-html.ts`, `sanitizeHref` allowlist), but the API's SVG pass-through path does not apply the same trust boundary. The path was added in PR #2422 purely to stop 415 errors (issue #2397); no security review accompanied it.\n\n`X-Content-Type-Options: nosniff` (set by `SecurityMiddleware`) does not mitigate this: the browser honors the declared `image/svg+xml` type, and script executes in SVG documents on direct navigation regardless of `nosniff`. `X-Frame-Options: DENY` only blocks framing; top-level navigation (a link, redirect, or address-bar visit) remains fully exploitable.\n\n## Step-by-step reproduction\n\nVerified locally (no live infrastructure touched):\n\n1. Start a local HTTP server that serves an attacker-supplied SVG (`poc/svg-thumb-xss/provider_server.py`, file `evil.svg`) with `Content-Type: image/svg+xml` on `127.0.0.1:9391`. This simulates an open media provider serving a user-submitted SVG.\n2. Build the API from the repository at the affected commit (Python 3.12, `uv sync`) and point it at an empty PostgreSQL database (`SETUP_ES=False` is sufficient; Elasticsearch is not involved in this path). Run `python manage.py migrate` and `python manage.py runserver`.\n3. Simulate ingestion of the attacker's file by creating one `Image` row with `provider=\"phylopic\"` and `url=\"http://127.0.0.1:9391/evil.svg\"` (`poc/svg-thumb-xss/seed_image.py`).\n4. As an unauthenticated client, request `GET /v1/images/<identifier>/thumb/`. Observed: HTTP 200, `Content-Type: image/svg+xml`, response body = attacker's SVG verbatim (see `poc/svg-thumb-xss/evidence/thumb_response.txt`). The API log shows the upstream fetch (`image_extension=svg, provider=phylopic, image_url=http://127.0.0.1:9391/evil.svg`).\n5. Navigate the thumbnail URL in a browser (direct navigation, no framing). Observed: the SVG's `<script>` executes on the API origin — the page DOM is modified by attacker JS and the script issues an outbound `fetch()` exfiltrating `window.location` to the attacker's server (see `poc/svg-thumb-xss/evidence/browser_script_execution.txt` and the `GET /exfil?origin=http%3A%2F%2F127.0.0.1%3A50280...` entry in `poc/svg-thumb-xss/evidence/provider_server.log`).\n\n## PoC reference\n\n`poc/svg-thumb-xss/` — self-contained harness:\n\n- `evil.svg` — attacker payload (script executes, modifies DOM, exfiltrates origin/URL/cookies to the attacker server).\n- `provider_server.py` — simulates the provider serving the attacker file with `image/svg+xml` and logs the exfiltration callback.\n- `seed_image.py` — creates the ingested `Image` row via the Django ORM.\n- `verify.sh` — unauthenticated request + header capture.\n- `evidence/thumb_response.txt` — full response including headers.\n- `evidence/browser_script_execution.txt` — in-browser script execution on the API origin.\n- `evidence/provider_server.log`, `evidence/provider_server.log.exfil_demo` — upstream fetch + `/exfil` callback.\n- `evidence/api_server.log` — API request/upstream logs.\n- `evidence/seed_output.txt` — seeding output.\n\n## Suggested remediation\n\n1. Do not reflect provider content with upstream headers. Serve SVG thumbnails as a rasterized bitmap (as the Wikimedia path already does via `get_wikimedia_thumbnail_url`), or at minimum force a safe Content-Type (e.g. `application/octet-stream`) plus `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'unsafe-inline'` on the proxied response.\n2. Validate outbound fetches centrally: scheme allowlist (http/https), per-provider host allowlist derived from the stored record, and rejection of private/loopback/link-local IP targets after DNS resolution, applied to every outbound call site (`image_proxy/__init__.py`, `extension.py`, `waveform.py`, oembed, `check_dead_links`).\n3. Sanitize SVG content server-side if raw pass-through must remain (DOMPurify-equivalent or bleach-style whitelist), noting the project already depends on `bleach`.\n4. Add a regression test asserting the `/thumb/` response never carries an executable Content-Type for SVG records.\n\n**Disclosure statement**\n\nAI tooling was used for source review and report drafting; the vulnerable code path (the unvalidated SVG pass-through in the thumbnail proxy, `image_proxy/__init__.py`) and the stored-XSS execution on the `api.openverse.org` origin were confirmed through a human-directed, dynamically executed PoC included in the accompanying package.\n\n## Impact\n\nPersistent, unauthenticated XSS on the `api.openverse.org` origin. Any visitor who navigates to a poisoned thumbnail URL executes attacker JavaScript with that origin's privileges. The API hosts the Django admin (`/admin/`) used by staff and moderators; a staff member opening such a link (e.g. from a media report or search result) gives the attacker script the staff session's authority: same-origin requests can read the CSRF token and then create/modify OAuth applications, perform moderation actions, alter reports, or read admin data — an admin account-takeover chain. The project demonstrated it treats this class as exploitable by fixing an equivalent admin XSS in commit `639e926` (\"Build admin read-only field links from DOM nodes\").\n\nRead-primitive against the API's internal network. The same unvalidated-URL fetch path (`image_proxy/__init__.py:249`, `waveform.py:68`, `image_views.py` oembed, `extension.py:65`) performs server-side requests to whatever host is stored in the DB record, with the SVG path reflecting the full upstream response — an SSRF read primitive gated only on influencing an ingested record's URL.\n\nThe setup precondition is external to openverse (getting a crafted SVG indexed by an open provider) but requires no privilege on openverse itself, and the triggering request is fully unauthenticated.",
+  "weakness": {
+    "id": 62,
+    "name": "Cross-site Scripting (XSS) - Stored"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7284859,
+      "file_name": "openverse-svg-thumb-xss.zip",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/iwi949xqxppy1oi47xdndc277kmf?response-content-disposition=attachment%3B%20filename%3D%22openverse-svg-thumb-xss.zip%22%3B%20filename%2A%3DUTF-8%27%27openverse-svg-thumb-xss.zip&response-content-type=application%2Fzip&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ7473U5VH%2F20261217%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261217T173123Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEPD%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJIMEYCIQD%2BhmfUlmcgMfSgyBdfWi6drLyPFn1kYij7e4IKDFNljwIhAMkoZi5y3QhqhWeW8npcwaBp%2FfWukLfksxUW3nDdK%2FfvKrsFCLn%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEQAxoMMDEzNjE5Mjc0ODQ5IgwtFE%2BftBIbNcXNIpIqjwUW3HDp3ec%2BH007%2FsXbs9bNYCMniAPdEnk5535uAOZgivbxb332NS3OBNZDRSXdXsXDdxRwwwbNUZ83QEnCCe92vu2Dadr5lHNgnwlZ%2BEEBjfk01wNtGbPSIbCuhSqiwsOUUej7aHx3Qc2W6SHsayx%2Bs%2BbrjcwZR2wlkd5AjpW6afSUIoc%2BjRvkUA288OHxROGpvV5GT38nMX2Z%2Fzxo5Wes07jrCAs7UgWJDF%2FfSBYvjAnLgHDAqJfm%2Fq1Ole%2BzzOPdHnFc4g0rXv0iHXKwSEv1GXFIXQOO2qgmv8wZH5Li8DS8ciP5TGadQ4DCc62OLm6Nw%2FREvSZ6RbwxoKP6vzamlmlleE2s0ggZtFhJJ8SJ9qOirq1NSUqrk2I4Cow2x8OVX2S7G%2Bt87qSG7u9VG0DMlgT3NZT%2FYb660UAKYlds1LSC5RqGzBb6TyzH45XbdI3A9BA8yTfaUKfEV0KEUOJvslg68k%2Bn9AKLnAc0HToM8f5DZZFeJoN5CJ9FBGdKctqMBKQzW4ll0qdZtc%2FLMY7nSnl%2FfJo9BWlyJLSvD9lthEB6bIzeDNVFJnyQDTrrYkXTaFoQKxFhoXlvblk6VDngkO%2Fm6qiPxWSudOsiz4v8Y8EJZ8411ocxIVlx3JAU2BBvNzhXv41i3lPkaWqkwYREnu5L1%2BUxb0impMn6fi2s1FmbG1jx0KPIjPR%2BTtuwiQH6R5c8lj1WdKvTTHxj6mgGy7Cww37WcaOh%2FtHMKdPUM9Tsmf1HLrhyeGy%2FXjhYBZm9FY5ocitdEkylzdKE5uO8r5yMVHCb85aTqZBGY5RatxMbuCSJLR6xYDd3C9zyVk0WraJw0YYss1aGlWzqgzWcccSMQZgvCcmjFT9NeeW5MKuFkNkGOrABdMDL9YUJgo4NR824g44%2FSjcbuMvIAHrTfVBi5YlpG4db%2BJOxb8HVn%2FdTQEFNn6SoTD0XG2FnsEGl9DfX5pBmGtfiiYlgfeDz2rdcbRBrbuddQNHgfndOjXp801Y86eatwPuKxpKEgaNi5F7rUZCN7obO0eHwLJUdwFT%2FoGehDwFn%2FBn8DQjSNENu7z82T9P%2FlM4rvrV9FFARiQqQoVl85IASz%2F0yQX2TBS5rucUKDEs%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=53a1eac8808586a0985a4bf2f33ec67f1df9d95b206dfdf3bc269f278f392623",
+      "file_size": 8653,
+      "type": "application/zip",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-17T14:23:39.415Z",
+  "allow_singular_disclosure_after": -11263.828776218,
+  "singular_disclosure_allowed": true,
+  "vote_count": 8,
+  "voters": [
+    "zy9ard3",
+    "dukrov",
+    "2026",
+    "audion",
+    "hexa34",
+    "zsaxdsc",
+    "gisod",
+    "usercopy-fault"
+  ],
+  "severity": {
+    "rating": "high",
+    "author_type": "User"
+  },
+  "structured_scope": {
+    "databaseId": 2753,
+    "asset_type": "WILDCARD",
+    "asset_identifier": "*.wordpress.org",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
