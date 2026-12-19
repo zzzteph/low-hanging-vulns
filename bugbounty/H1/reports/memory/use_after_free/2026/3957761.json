@@ -1,0 +1,137 @@
+{
+  "id": 3957761,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC8zOTU3NzYx",
+  "url": "https://hackerone.com/reports/3957761",
+  "title": "Avatar upload reaches libwmf command-execution primitive",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "high",
+  "readable_substate": "Resolved",
+  "created_at": "2026-08-20T23:41:19.179Z",
+  "submitted_at": "2026-08-20T23:41:19.653Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "laudas",
+    "url": "/laudas",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/lwuk74hy03hv6mr9k7xqgzcqysb7/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": true,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 67,
+    "url": "https://hackerone.com/basecamp",
+    "handle": "basecamp",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/STtZ2opgRsHdKby72xs56KhB/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/STtZ2opgRsHdKby72xs56KhB/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": true,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Basecamp",
+      "twitter_handle": "basecamp",
+      "website": "https://37signals.com/policies/security/response",
+      "about": "Basecamp is the leading online project manager and the birthplace of Ruby on Rails. Created by 37signals."
+    }
+  },
+  "has_bounty?": true,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": true,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-19T07:27:57.316Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-19T07:27:55.019Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "Hello team,\n\nAn authenticated Launchpad user can upload Windows Metafile bytes under a `.png` filename and make the server-side avatar transformer parse them through libwmf/ImageMagick.\n\nA `META_DELETEOBJECT` record can delete a brush that is still selected in the drawing context. The object-table slot is then reused for a different object type, but `dc->brush` continues pointing at the reused slot.\n\nI confirmed the exact stale-selector behavior in production with a harmless single-file oracle. In a local current libwmf/ImageMagick lab, the same primitive was shaped into command execution through controlled heap reclamation and an indirect cache-method call.\n\nOnly the non-corrupting oracle was uploaded to Launchpad. The calibrated command-execution attachment stayed local.\n\n## Production-safe proof\n\nAs an authenticated Launchpad user, open:\n\n```text\nhttps://launchpad.37signals.com/identity/edit\n```\n\nUpload:\n{F6517762}\n\nThe file is a 132-byte WMF supplied under a `.png` filename.\n\nIt performs this sequence:\n\n```text\ncreate solid brush in slot 0\nselect slot 0 as the active brush\ndraw left rectangle\ndelete slot 0 while still selected\nreuse slot 0 as a style-1 pen\ndraw right rectangle\n```\n\nLaunchpad accepted the upload and generated a 55x55 avatar GIF.\n\nObserved production behavior:\n\n```text\nleft rectangle:  filled\nright rectangle: hollow\n```\n\nThis proves the stale selected-object behavior. The right rectangle becomes hollow because the stale `wmfBrush *` reads the replacement pen's `lopnStyle == 1` as `lbStyle == BS_HOLLOW`.\n\nSo the live avatar worker is not merely accepting WMF content; it reaches the exact selected-object type-confusion behavior.\n\n## Local command-execution proof\n\nDo not upload this file to production:\n████████\n\nIn an isolated lab with current libwmf and ImageMagick 7.1.2-18 Q16, the WMF performs this sequence:\n\n```text\nselect and delete brush slot 0, leaving dc->brush stale\nreuse slot 0 as a Region with 845 rectangles\ndelete the Region\ncreate a Font whose binary name reclaims the freed Region allocation\nmake the stale brush view use BS_DIBPATTERN and attacker-controlled bmp data\nplace fake Image and CacheInfo objects in the reclaimed bytes\nset get_virtual_pixel_handler to system\n```\n\nNormal ImageMagick processing then reaches:\n\n```text\nNewMagickWandFromImage\n-> CloneImage\n-> DrawComposite\n-> ImageToBlob\n-> WriteMIFFImage\n-> GetVirtualPixels\n-> system(cloned_image)\n```\n\nThe cloned Image begins with the document-supplied command:\n\n```text\nid>dump/r\n```\n\nRunning the attachment outside the debugger wrote the converter process identity to `dump/r`.\n\nTwo independent variants repeated the result to `dump/s` and `dump/t`.\n\nNo debugger memory writes or register patches were used. The document supplies the heap reclamation, fake objects, and dispatch path.\n\n## Root cause\n\nCurrent libwmf still leaves selected drawing-context pointers stale after deleting an object.\n\n`meta_delete` releases object-owned memory and clears only the object-table type:\n\n```c\nif (obj->type == OBJ_BRUSH) {\n  if (obj->obj.brush.lbStyle == BS_DIBPATTERN)\n    FR->bmp_free(API, &(obj->obj.brush.bmp));\n} else if (obj->type == OBJ_REGION) {\n  wmf_free(API, obj->obj.rgn.rects);\n} else if (obj->type == OBJ_FONT) {\n  wmf_free(API, obj->obj.font.lfFaceName);\n}\n\nobj->type = 0;\n```\n\nIt does not repair `P->dc->brush` or selectors in saved drawing contexts before the same object slot becomes available for cross-type reuse.\n\n\n## Suggested remediation\n\nReject WMF content in avatar uploads until the parser path is fixed.\n\nIn libwmf, deleting an object should either fail while the object is selected or atomically repair all active and saved drawing-context selectors before freeing the object and reusing the slot.\n\nRun avatar/image conversion in a minimal sandbox without application credentials, writable application paths, or unrestricted network egress.\n\n## Impact\n\nThe crossed boundary is:\n\n```text\nauthenticated avatar upload\n-> server-side Launchpad avatar transformation\n-> WMF parsed by libwmf/ImageMagick\n-> stale selected brush pointer\n-> cross-type object-slot reuse\n-> controlled heap reclamation\n-> ImageMagick cache-method dispatch\n-> local command execution in the converter\n```\n\nSuccessful production exploitation would execute with the avatar worker's filesystem, network, and environment authority.\n\nThe safe production oracle confirms Launchpad reaches the selected-object type-confusion behavior. The calibrated local attachment confirms the same primitive can become command execution in the current native consumer path.",
+  "weakness": {
+    "id": 50,
+    "name": "Use After Free"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 6517762,
+      "file_name": "safe-production-oracle-wmf-as-png.png",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/im76vrv1lgdjwb8d7ykbevwl0ig3?response-content-disposition=attachment%3B%20filename%3D%22safe-production-oracle-wmf-as-png.png%22%3B%20filename%2A%3DUTF-8%27%27safe-production-oracle-wmf-as-png.png&response-content-type=image%2Fwmf&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ5FLCAYXE%2F20261219%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261219T094855Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEBkaCXVzLXdlc3QtMiJHMEUCIQC0d2w9M0Y4AAh6RPhSf2bxrxZJM3GSVwSqm5ezwxcQKwIgcvKSKls0KUOV%2BlbgjV2XOD1VjxOx5hpHf4uN3nfwmPIqyQUI4v%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FARADGgwwMTM2MTkyNzQ4NDkiDIDilKUFbs7%2FKAjF8CqdBSBkqyP0M2ph4EMbdJVL73hjz0mm6yJo0b0cNiaiiTX2N%2FxliXf83yI7i7w%2FBvcombt0w2WsVcPmVQmtXHxCX6arq2PX2uQ2%2BdJzFMKKQYwzP8FJLpcLPk7NaRiHsF0d9%2Fnz0cLnScRsNjWaziB1Ld3U2DszgXOtMEoRfbRNURU79IjeLtUKyAzE4%2FzWaMLryC5A%2BGdjCMaCGcgdvrg%2FxEUuQRTW%2BU6%2Fsc7L7%2Bww7J4XQ%2FPOklnIQXKfz2JtTxYgJAkW2sbD06Cpv%2FB7AAFOw4R5AD4BxB1QtzLnS1EQMDlEF4SNiDc4dd8gmnYBrC%2FlX%2BwflvC2SnaS2zRKs8itBzLYB7KzxJHIXQVQsik9QSf1q7BkTAi%2FKs2j9vwQq95oKYiI3kbeuAabx7EHORfZcEHwA930WEaXlUMX71olS0ZiO4LKLWJSKt6fdxjagRRDLfluaYDiOESq4Pgjne%2BYZkWuWjwNVKLJJy%2BgtGTJfDzh%2BCNcn2%2F24fSTcx7gW2Sq1vWSxfdkpoG7QR%2FrUwLW%2BqeShz351lY0pXMsI%2BY2HzoIk1xfDq008JpQJTsmCRrb3d0TNdgIYit1uGyJf299x20HYSse%2BaDg%2F9GZC8C95MDH%2FYrwLKpNd8qNl5zQBgyWBebgPW1yUOGca%2B7%2FhvXh5UPt2J23ljOVaNgKs10Vs9EBCDYtN%2BKBUDEC775ElHc3voHcxolafnE897tGyGUUWI8ABuNpISF13WZk%2F9DqF3rRfcj9YzhoFAk1CJNMtb5TltgPoETA7z1UN%2FDJjuRHhDCAakCg5K5J5o8fop1cL08yA13iQf3bgqVtrSaAXLPU8SHIQ0Ifp2pdi8ujG3TKRxbSfS9HQZl9z1W5vhNMaHtlMKBJfQiQ0w5NmMyt1TDfkZnZBjqiAYsYkbmJOURNxnojzJ0T4AH1LkAjzHE9nekcL3LMXzUZDkggRXz5V8cEeEa%2B00ZCzc3ksV6rv8r5KeSVmrOfyrRJvU5%2B5IkwtzI6Eezl%2Bzu7bbJiuJ3in4rvZlBabUslDpBJFNIQG8iAxdjRStnEuxlWCtCH7bk%2BAvAQ%2FkVhUKM2lsb%2Fz3sRiG54vacbwpUMUqHjs9EY0vEsN%2B446BNOSh%2BATg%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=6888e6cb9ecc481d385ebc2ed3926aff3a19e9e4b20fb56efd1ab8eb015b1f1e",
+      "file_size": 132,
+      "type": "image/wmf",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-19T07:27:56.284Z",
+  "allow_singular_disclosure_after": -8459.289581305,
+  "singular_disclosure_allowed": true,
+  "vote_count": 2,
+  "voters": [
+    "n1m0",
+    "laudas"
+  ],
+  "severity": {
+    "rating": "high",
+    "score": 8.5,
+    "author_type": "Team",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "high",
+      "privileges_required": "low",
+      "user_interaction": "none",
+      "scope": "changed",
+      "confidentiality": "high",
+      "integrity": "high",
+      "availability": "high"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 4656,
+    "asset_type": "URL",
+    "asset_identifier": "launchpad.37signals.com",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
