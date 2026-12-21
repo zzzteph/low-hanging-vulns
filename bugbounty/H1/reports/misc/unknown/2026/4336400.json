@@ -1,0 +1,137 @@
+{
+  "id": 4336400,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MzM2NDAw",
+  "url": "https://hackerone.com/reports/4336400",
+  "title": "CONNECT tunnel reused across different custom `Proxy-Authorization` headers",
+  "state": "Closed",
+  "substate": "informative",
+  "severity_rating": "medium",
+  "readable_substate": "Informative",
+  "created_at": "2026-12-21T12:25:21.599Z",
+  "submitted_at": "2026-12-21T12:25:21.839Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "gube-dev",
+    "url": "/gube-dev",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/bl3jub3szbzj0niifr884w2deguu/ef1e34f95f0c3fdc3fe18e34922cd12b7f8734e968715fcccbd618ace3db6320"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 35663,
+    "url": "https://hackerone.com/curl",
+    "handle": "curl",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/035/663/2faf4c279d437d64bfda6d23d62ce1833813a4d9_original.png/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/035/663/2faf4c279d437d64bfda6d23d62ce1833813a4d9_original.png/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "curl",
+      "twitter_handle": "",
+      "website": "https://curl.se",
+      "about": "cURL is an Open Source project providing a library and command-line tool doing internet transfers"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": true,
+  "disclosed_at": "2026-12-21T14:23:07.710Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-12-21T14:23:04.347Z",
+  "team_member_agreed_on_going_public_at": "2026-12-21T13:26:54.252Z",
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary:\nWhen two easy handles share a connection cache (`CURLSHOPT_SHARE` with `CURL_LOCK_DATA_CONNECT`, or a multi handle), a transfer that carries no proxy credentials can reuse an HTTPS CONNECT tunnel that was opened by a different transfer which sent a custom `Proxy-Authorization` header. The proxy admitted the tunnel only for the first transfer's credential. The second transfer's request is then carried through that tunnel without ever being presented to the proxy's access control.\n \nThe cause is that the connection matcher compares proxy identity using only `proxy_info.creds`, while the header that actually authenticates the CONNECT request is sent through `CURLOPT_HTTPHEADER` / `CURLOPT_PROXYHEADER` and is never recorded on the connection.\n\n\n## Affected code\n \n- `lib/http_proxy.c`, `dynhds_add_custom()` (approx. lines 85-107): on CONNECT (`is_connect`), copies `data->set.a.headers` (or `data->set.a.proxyheaders` when `CURLHEADER_SEPARATE` is set) into the CONNECT request. `prox_custom_ignore()` (approx. lines 40-81) filters `Host`, `Content-Type`, `Content-Length`, `Transfer-Encoding`, and, for disallowed hosts, `Authorization` and `Cookie`. It does **not** filter `Proxy-Authorization`.\n- `lib/url.c`, `proxy_info_matches()` (lines 578-587): compares `proxytype`, `peer`, and `creds` only.\n- `lib/url.c`, `url_match_proxy_use()` (lines 768-805): delegates proxy identity to `proxy_info_matches()` and does not consider CONNECT-level headers.\n- `lib/url.c`, `url_match_conn()` (lines 983-1055): the reuse decision is the conjunction of these checks, so a tunnel opened with a custom proxy header matches any transfer to the same tunnel destination with no proxy credentials.\n\n\n## Steps to reproduce\n \nTest harness (attached as `poc/`):\n \n- `proxy.py`: a local CONNECT proxy on `127.0.0.1:18128`. It answers `407 Proxy Authentication Required` unless the request carries exactly `Proxy-Authorization: Basic YWxpY2U6aHVudGVyMg==`. Otherwise it returns `200` and tunnels. It logs each CONNECT with the client port and the auth value it saw.\n- `tls_server.py`: a local HTTPS origin on `127.0.0.1:18443` with a certificate issued by a private CA (`ca.pem`). It logs the client port of each request.\n- `poc1.c`: the client. Handle A sends the proxy credential through `CURLOPT_HEADEROPT=CURLHEADER_SEPARATE` plus `CURLOPT_PROXYHEADER`. Handle B sends no proxy headers. Both use `CURLOPT_PROXY=http://127.0.0.1:18128`, `CURLOPT_NOPROXY=\"\"` (to override a sandbox `NO_PROXY` that lists `127.0.0.1`), and `CURLOPT_CAINFO=ca.pem`. The `shared` mode attaches both handles to one share with `CURL_LOCK_DATA_CONNECT`.\n \nBuild and run:\n \n```sh\n# 1. Build libcurl (default options)\ncmake -S curl-master -B build -DBUILD_SHARED_LIBS=ON\nmake -C build -j2 libcurl curl\n \n# 2. Private CA and leaf for 127.0.0.1 (see poc/ for the exact commands)\nopenssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 \\\n  -subj \"/CN=PoC Private CA\" -addext \"basicConstraints=critical,CA:TRUE\" \\\n  -addext \"keyUsage=critical,keyCertSign,cRLSign\"\nopenssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj \"/CN=127.0.0.1\"\nprintf \"subjectAltName=DNS:localhost,IP:127.0.0.1\\nbasicConstraints=CA:FALSE\\nextendedKeyUsage=serverAuth\\n\" > leaf.ext\nopenssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext\n \n# 3. Compile the client against the built library\ngcc -Wall -I curl-master/include poc1.c -o poc1 build/lib/libcurl.so.4.8.0 -Wl,-rpath,build/lib\n \n# 4. Start the servers\npython3 proxy.py > proxy.log 2>&1 &\npython3 tls_server.py leaf.pem leaf.key > origin.log 2>&1 &\n \n# 5. Control: separate connection caches\n./poc1 fresh ca.pem\n \n# 6. Vulnerable case: shared connection cache\n./poc1 shared ca.pem\n```\n \n## Expected result\n \nHandle B has no proxy credentials, so it should not be able to use a tunnel that the proxy only admitted for a different credential. In the shared case, a new CONNECT carrying no `Proxy-Authorization` should be sent, and the proxy should answer `407`.\n \n## Actual result\n \n**Control (`fresh`):**\n \n```\nA(auth)    rc=0 (No error) http=200 client_port_to_proxy=51626 new_connects=1\nB(noauth)  rc=7 (Could not connect to server) http=0 client_port_to_proxy=51632 new_connects=1\n```\n \nProxy log:\n \n```\nPROXY CONNECT 127.0.0.1:18443 client_port=51626 proxy-auth=OK -> 200 tunnel\nPROXY CONNECT 127.0.0.1:18443 client_port=51632 proxy-auth=None -> 407\n```\n \n**Vulnerable case (`shared`):**\n \n```\nA(auth)    rc=0 (No error) http=200 client_port_to_proxy=51642 new_connects=1\nB(noauth)  rc=0 (No error) http=200 client_port_to_proxy=51642 new_connects=0\n```\n \nProxy log:\n \n```\nPROXY CONNECT 127.0.0.1:18443 client_port=51642 proxy-auth=OK -> 200 tunnel\n```\n \nOrigin log:\n \n```\nORIGIN GET /a from_port=34236\nORIGIN GET /b from_port=34236\n```\n \nFor B, `new_connects=0` and the client port to the proxy is the same as A's. The proxy received one CONNECT, and that CONNECT carried A's credential. B's request went through that tunnel and reached the origin, even though the proxy would have refused a fresh CONNECT from B with a 407.\n \nCaptured outputs are in `poc/evidence-default/` (the build used here is the default-configuration build).\n\n## Root cause\n \nA CONNECT tunnel is an authenticated proxy session. Its authorization is decided by the `Proxy-Authorization` value on the CONNECT request. libcurl sends that value from custom headers, but it does not store the value on the connection, and `proxy_info_matches()` does not compare it. Reuse therefore depends only on `proxytype`, the proxy peer, and `creds`. A transfer with `creds == NULL` matches any tunnel whose `creds` is also `NULL`, regardless of the header that opened the tunnel.\n \nBecause the header is kept outside `creds`, the existing protections for `Authorization` and `Cookie` (which filter custom headers for disallowed hosts) do not cover proxy authentication on CONNECT.\n\n## Impact\n\n## Root cause\n \nA CONNECT tunnel is an authenticated proxy session. Its authorization is decided by the `Proxy-Authorization` value on the CONNECT request. libcurl sends that value from custom headers, but it does not store the value on the connection, and `proxy_info_matches()` does not compare it. Reuse therefore depends only on `proxytype`, the proxy peer, and `creds`. A transfer with `creds == NULL` matches any tunnel whose `creds` is also `NULL`, regardless of the header that opened the tunnel.\n \nBecause the header is kept outside `creds`, the existing protections for `Authorization` and `Cookie` (which filter custom headers for disallowed hosts) do not cover proxy authentication on CONNECT.",
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7749010,
+      "file_name": "poc1.c",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/sp0h9i8sndou5okfucflbovycgad?response-content-disposition=attachment%3B%20filename%3D%22poc1.c%22%3B%20filename%2A%3DUTF-8%27%27poc1.c&response-content-type=text%2Fx-c%2B%2Bsrc&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQXN6KXDVI%2F20261221%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261221T183152Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJIMEYCIQCMqQKJ21GC71vr%2BKoxd51c6smkxTysnKmNKHrTzwId8QIhAOuNkXg1dsIRiVgrAq97fOj06yXfdPaOa1MuLp7k0%2F%2BFKsAFCBoQAxoMMDEzNjE5Mjc0ODQ5Igy4B9T6HX%2FrDxY2SxwqnQWmu0Q5EhuKp5xWxNcrAfnoBMTG78ocyD%2BIWku%2B%2FUAo3eU2AWC2UAmgGvt%2FOJcSNT4kB3vGVFGhnYAib1NJO0lh%2BU1unapHLgGlnXQBBddrs8syVqz8Vn%2B%2F6%2BQlTcRo1VHelH%2BUKPxEuVjqPovJK3tYAFiNG1RiRE3oxnYXuo01dVbRyAqHluFzUL92wOXtFEBRbg26iFuCtOQWw%2BolaaG1vrbYNqh7nedKvt5c8tx1aQCTLwXiTf73vD%2FIpEUUUfnoGHVcs3pZxJkLkrqxBUXjCxcSsm5hQj%2B%2Bod%2Bodgnd5k4gmD9D7DL1YxqTeBifLZiezVFXNe71m3MeWJtrOpSCPzlu7EGNN1tZ61Md1vc3u%2FcM9XzBet4pKI9FFdGDpUKBWihaFCfD1TitkC0G5EIsa7ortfTOsygR9o48emoZvFxem7kLSXhlnE0hLWYJm4O%2FbrCbSEWyojk3iKwN37VYDCql0d5Kj%2Bd7hjzSyMhw2blXNaY95WiVdEZoLl%2FydSZbqbO%2BK5r5n90OWHeXhZRMayA0QBQ3Cs8BBhGSgEZ0DZDE%2FKIISeQjAbDrMIkWNf1TWMI9MHBussepKbVHgjpP988tG0TrlmOu2d6HybHeOusatXvcGJOxWy72hi0K42UQ%2Bn2ygzGAZ2G0WDHSAgbz9RoqvJEUzcP6Y%2F04E%2FJ%2FJ0PLdhlX4lx2fhpCC3NMEBt7eO9ZxE7RhDFZEhHD2ivAcuW1RmvIB38tbX%2FxhYbyHio%2BgES0PZr4XeQNHFYbR%2FYRuT1dnR%2BistxIEQxQYKsWnN6NA4BtoCbQn1OdPKm85O1bacFNChw5IolXbLDnLZg8Ea4GE2lgqy4dRqfYN2KKz7M%2Bq4UskC5kyHB5wrFTSmOPpkU8ujma9XgqVpkwzayl2QY6oQFv3Zc%2FWZuNCoNe3gDfugKyCrnTwGp27e%2FdyGSLXTyQUPkGUEpAWJ%2FAPTdD7XQd%2BKDgG6vyYPYYCvW0tliVs17iVQZMtg%2BB2HUqg7nWW8J9%2Fr6jSt%2B54YvpMe%2FQnVXByhSW5vwNMKNniqL1uZ%2FDuT%2BgcyIWfVPSL5gCKd%2BCdtgpumgde2FCACaBWRvjD5Zb7d9XLQCmxs18oE7cFemPWW0XhQ%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=18dd5efd0bcb12483ad34846ccd55e13e01c03382092f3f961376149104a7f5f",
+      "file_size": 2821,
+      "type": "text/x-c++src",
+      "moderated": null
+    },
+    {
+      "id": 7749011,
+      "file_name": "proxy.py",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/k6wq4la9mviuybrtf4106y03xdlp?response-content-disposition=attachment%3B%20filename%3D%22proxy.py%22%3B%20filename%2A%3DUTF-8%27%27proxy.py&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQXN6KXDVI%2F20261221%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261221T183152Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJIMEYCIQCMqQKJ21GC71vr%2BKoxd51c6smkxTysnKmNKHrTzwId8QIhAOuNkXg1dsIRiVgrAq97fOj06yXfdPaOa1MuLp7k0%2F%2BFKsAFCBoQAxoMMDEzNjE5Mjc0ODQ5Igy4B9T6HX%2FrDxY2SxwqnQWmu0Q5EhuKp5xWxNcrAfnoBMTG78ocyD%2BIWku%2B%2FUAo3eU2AWC2UAmgGvt%2FOJcSNT4kB3vGVFGhnYAib1NJO0lh%2BU1unapHLgGlnXQBBddrs8syVqz8Vn%2B%2F6%2BQlTcRo1VHelH%2BUKPxEuVjqPovJK3tYAFiNG1RiRE3oxnYXuo01dVbRyAqHluFzUL92wOXtFEBRbg26iFuCtOQWw%2BolaaG1vrbYNqh7nedKvt5c8tx1aQCTLwXiTf73vD%2FIpEUUUfnoGHVcs3pZxJkLkrqxBUXjCxcSsm5hQj%2B%2Bod%2Bodgnd5k4gmD9D7DL1YxqTeBifLZiezVFXNe71m3MeWJtrOpSCPzlu7EGNN1tZ61Md1vc3u%2FcM9XzBet4pKI9FFdGDpUKBWihaFCfD1TitkC0G5EIsa7ortfTOsygR9o48emoZvFxem7kLSXhlnE0hLWYJm4O%2FbrCbSEWyojk3iKwN37VYDCql0d5Kj%2Bd7hjzSyMhw2blXNaY95WiVdEZoLl%2FydSZbqbO%2BK5r5n90OWHeXhZRMayA0QBQ3Cs8BBhGSgEZ0DZDE%2FKIISeQjAbDrMIkWNf1TWMI9MHBussepKbVHgjpP988tG0TrlmOu2d6HybHeOusatXvcGJOxWy72hi0K42UQ%2Bn2ygzGAZ2G0WDHSAgbz9RoqvJEUzcP6Y%2F04E%2FJ%2FJ0PLdhlX4lx2fhpCC3NMEBt7eO9ZxE7RhDFZEhHD2ivAcuW1RmvIB38tbX%2FxhYbyHio%2BgES0PZr4XeQNHFYbR%2FYRuT1dnR%2BistxIEQxQYKsWnN6NA4BtoCbQn1OdPKm85O1bacFNChw5IolXbLDnLZg8Ea4GE2lgqy4dRqfYN2KKz7M%2Bq4UskC5kyHB5wrFTSmOPpkU8ujma9XgqVpkwzayl2QY6oQFv3Zc%2FWZuNCoNe3gDfugKyCrnTwGp27e%2FdyGSLXTyQUPkGUEpAWJ%2FAPTdD7XQd%2BKDgG6vyYPYYCvW0tliVs17iVQZMtg%2BB2HUqg7nWW8J9%2Fr6jSt%2B54YvpMe%2FQnVXByhSW5vwNMKNniqL1uZ%2FDuT%2BgcyIWfVPSL5gCKd%2BCdtgpumgde2FCACaBWRvjD5Zb7d9XLQCmxs18oE7cFemPWW0XhQ%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=6b7052707d15f3913f09d0abfbd5c3095f3ff4a5a053574183e2dd0a9abdee52",
+      "file_size": 2307,
+      "type": "application/x-sh",
+      "moderated": null
+    },
+    {
+      "id": 7749012,
+      "file_name": "tls_server.py",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/u9e6bzszwugw8jc4s4a7m9xdebrn?response-content-disposition=attachment%3B%20filename%3D%22tls_server.py%22%3B%20filename%2A%3DUTF-8%27%27tls_server.py&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQXN6KXDVI%2F20261221%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261221T183152Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEFEaCXVzLXdlc3QtMiJIMEYCIQCMqQKJ21GC71vr%2BKoxd51c6smkxTysnKmNKHrTzwId8QIhAOuNkXg1dsIRiVgrAq97fOj06yXfdPaOa1MuLp7k0%2F%2BFKsAFCBoQAxoMMDEzNjE5Mjc0ODQ5Igy4B9T6HX%2FrDxY2SxwqnQWmu0Q5EhuKp5xWxNcrAfnoBMTG78ocyD%2BIWku%2B%2FUAo3eU2AWC2UAmgGvt%2FOJcSNT4kB3vGVFGhnYAib1NJO0lh%2BU1unapHLgGlnXQBBddrs8syVqz8Vn%2B%2F6%2BQlTcRo1VHelH%2BUKPxEuVjqPovJK3tYAFiNG1RiRE3oxnYXuo01dVbRyAqHluFzUL92wOXtFEBRbg26iFuCtOQWw%2BolaaG1vrbYNqh7nedKvt5c8tx1aQCTLwXiTf73vD%2FIpEUUUfnoGHVcs3pZxJkLkrqxBUXjCxcSsm5hQj%2B%2Bod%2Bodgnd5k4gmD9D7DL1YxqTeBifLZiezVFXNe71m3MeWJtrOpSCPzlu7EGNN1tZ61Md1vc3u%2FcM9XzBet4pKI9FFdGDpUKBWihaFCfD1TitkC0G5EIsa7ortfTOsygR9o48emoZvFxem7kLSXhlnE0hLWYJm4O%2FbrCbSEWyojk3iKwN37VYDCql0d5Kj%2Bd7hjzSyMhw2blXNaY95WiVdEZoLl%2FydSZbqbO%2BK5r5n90OWHeXhZRMayA0QBQ3Cs8BBhGSgEZ0DZDE%2FKIISeQjAbDrMIkWNf1TWMI9MHBussepKbVHgjpP988tG0TrlmOu2d6HybHeOusatXvcGJOxWy72hi0K42UQ%2Bn2ygzGAZ2G0WDHSAgbz9RoqvJEUzcP6Y%2F04E%2FJ%2FJ0PLdhlX4lx2fhpCC3NMEBt7eO9ZxE7RhDFZEhHD2ivAcuW1RmvIB38tbX%2FxhYbyHio%2BgES0PZr4XeQNHFYbR%2FYRuT1dnR%2BistxIEQxQYKsWnN6NA4BtoCbQn1OdPKm85O1bacFNChw5IolXbLDnLZg8Ea4GE2lgqy4dRqfYN2KKz7M%2Bq4UskC5kyHB5wrFTSmOPpkU8ujma9XgqVpkwzayl2QY6oQFv3Zc%2FWZuNCoNe3gDfugKyCrnTwGp27e%2FdyGSLXTyQUPkGUEpAWJ%2FAPTdD7XQd%2BKDgG6vyYPYYCvW0tliVs17iVQZMtg%2BB2HUqg7nWW8J9%2Fr6jSt%2B54YvpMe%2FQnVXByhSW5vwNMKNniqL1uZ%2FDuT%2BgcyIWfVPSL5gCKd%2BCdtgpumgde2FCACaBWRvjD5Zb7d9XLQCmxs18oE7cFemPWW0XhQ%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=124cfc86837d7509b99f7dae1fb56f420c97d146bbd6be22918ba0b2558ae76e",
+      "file_size": 1114,
+      "type": "application/x-sh",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": null,
+  "vote_count": 3,
+  "voters": [
+    "2026",
+    "daniya07",
+    "ruchui271"
+  ],
+  "severity": {
+    "rating": "medium",
+    "author_type": "User"
+  },
+  "structured_scope": {
+    "databaseId": 18844,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/curl/curl",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
