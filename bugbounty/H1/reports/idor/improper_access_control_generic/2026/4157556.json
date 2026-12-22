@@ -1,0 +1,153 @@
+{
+  "id": 4157556,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MTU3NTU2",
+  "url": "https://hackerone.com/reports/4157556",
+  "title": "Blocked user can still create components in the project they were blocked from (POST /create/component/)",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "low",
+  "readable_substate": "Resolved",
+  "created_at": "2026-10-29T15:29:24.118Z",
+  "submitted_at": "2026-10-29T15:29:24.925Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "notmydaytoday",
+    "url": "/notmydaytoday",
+    "profile_picture_urls": {
+      "small": "/assets/avatars/default-14ffa99f59cd01423c64904352cc130ffcb6a802eadfd11777a54485749e60f2.png"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 19468,
+    "url": "https://hackerone.com/weblate",
+    "handle": "weblate",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/019/468/71eb3827ae9f2a388f27bd4b7eefd20bc3ac813c_original.png/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/019/468/71eb3827ae9f2a388f27bd4b7eefd20bc3ac813c_original.png/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "Weblate",
+      "twitter_handle": "WeblateOrg",
+      "website": "https://weblate.org/",
+      "about": "Weblate is a libre software web-based continuous localization system"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": true,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-22T13:34:36.228Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-22T13:34:30.300Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nProject-level user blocking fails open on the component-creation path. Weblate\ndocuments that blocked users \"won't be able to contribute\"\n(docs/admin/access.rst), and every read path enforces this: the project page\nreturns 404, `/api/projects/` omits the project, and object-level permission\nchecks return no permissions. The creation wizard, however, authorizes the\ndestination project via `User.managed_projects` — a queryset built from raw\nteam memberships that never consults `UserBlock` — and its `form_valid`\nperforms no permission re-check. A blocked team member therefore keeps a\npersistent write primitive: creating components (with attacker-chosen VCS\nrepository URLs, triggering background jobs and storage) inside the project\nthey were blocked from. The sibling API path `POST /api/projects/<slug>/components/`\ndoes re-check permissions for this same user, so the missing check in the\nwizard is an outlier, not a design choice.\n\n## Vulnerability Details\n\n- **Type:** Broken Access Control (missing authorization check on a write path)\n- **Endpoint:** `POST /create/component/` (origin=scratch; the zip, document, and VCS creation flows, and the component rename/move/link destination querysets, share the same root cause)\n- **Affected version:** reproduced on stock `weblate/weblate:2026.10.1` (Docker digest `sha256:b0f200f38d70ed0db026ee969898b96dbeee5e9961b8c40ed05433e94354b4a8`), default configuration; verified still present at `WeblateOrg/weblate` main `1def2f2f` (2026-10-29).\n- **Root cause:** blocking only rewrites the in-memory permission cache\n  (`projects[block.project_id] = [(None, None)]`, `weblate/auth/models.py`).\n  `projects_with_perm()` — which backs `managed_projects` — builds its query\n  condition from raw `TeamMembership`/`Group` rows and never excludes blocked\n  projects. `get_creation_projects()` (`weblate/trans/component_creation.py`)\n  returns `user.managed_projects`, the wizard binds the project field's\n  queryset to it (`weblate/trans/views/create.py`), and `form_valid` has no\n  `has_perm` re-check.\n- **CVSS 3.1:** 2.7 (Low) — `AV:N/AC:L/PR:H/UI:N/S:U/C:N/I:L/A:N`. I claim Low;\n  Medium is arguable for multi-tenant instances where blocking is a routine\n  moderation action against misbehaving project admins.\n\n## Steps to Reproduce\n\n**Environment:** project owner (`admin`) + attacker (`f005-attacker`) who is a\nmember of the project's Administration team. Executed as real user flows on the\nstock 2026.10.1 Docker image above, default config, zero traffic to\nhosted.weblate.org (blocking requires `project.permissions`, which the shared\nSandbox project does not grant researchers; the same code path runs on hosted).\nFull timestamped wire log attached. Cookies/CSRF tokens redacted.\n\n1. **Admin blocks the attacker** (real block view):\n\n```\nPOST /access/f002-poc/block/ HTTP/1.1\nHost: 127.0.0.1:8080\nCookie: sessionid=[REDACTED: session]\n\ncsrfmiddlewaretoken=[REDACTED: csrf]&user=f005-attacker\n\n→ 200, redirected to /access/f002-poc/ — \"User has been blocked on this project.\"\n```\n\n2. **Attacker reads the project — block enforced:**\n\n```\nGET /projects/f002-poc/ HTTP/1.1\nCookie: sessionid=[REDACTED: session]\n\n→ HTTP 404\n```\n\n3. **Attacker lists projects via API — block enforced:**\n\n```\nGET /api/projects/ HTTP/1.1\nCookie: sessionid=[REDACTED: session]\n\n→ 200  {\"count\":0,\"next\":null,\"previous\":null,\"results\":[]}\n```\n\n4. **Attacker opens the creation wizard — blocked project still offered** in the\nproject select: `<option value=\"1\">F002 PoC</option>` (from the `GET /create/component/` response body).\n\n5. **Attacker creates a component in the blocked project:**\n\n```\nPOST /create/component/ HTTP/1.1\nCookie: sessionid=[REDACTED: session]\n\ncsrfmiddlewaretoken=[REDACTED: csrf]&origin=scratch&project=1&name=F004+Block+Bypass+PoC&slug=f004-bypass&source_language=2&file_format=po-mono\n\n→ accepted; redirected to /progress/f002-poc/f004-bypass/  (that page 404s for the attacker — blind write)\n```\n\nThe component row exists in the blocked project (DB-confirmed; visible to the\nproject owner).\n\n**Expected:** step 5 is rejected — the API counterpart\n`POST /api/projects/f002-poc/components/` rejects this same blocked user\nbecause it re-checks `has_perm(\"project.edit\", project)`.\n**Actual:** the component is created.\n\n## Recommended Fix\n\nIn the wizard's `form_valid` (and the zip/document/scratch create paths), re-check\n`request.user.has_perm(\"project.edit\", project)`, mirroring the API counterpart\nin `weblate/api/views.py`. Centrally: make `projects_with_perm()` exclude\nprojects with an active `UserBlock`, so every `managed_projects` consumer\n(component rename/move/share destinations, dashboard owned-projects, groups-API\nteam listing — same root cause) inherits the fix.\n\n## Impact\n\nA blocked team member keeps a persistent write into the project they were\nblocked from, defeating a documented access-control boundary: the component\nlands with an attacker-chosen VCS repository URL and triggers background\nrepository operations. The write is blind — the attacker cannot read the\nproject afterward — which is why I rate this Low rather than Medium. On a\nmulti-tenant instance, this is the exact account state (blocked project admin)\nthat the feature exists to neutralize.",
+  "weakness": {
+    "id": 26,
+    "name": "Improper Access Control - Generic"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7133396,
+      "file_name": "poc-f004-replay.py",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/dmhdb2io165jaidzdhp9lu7dhyo7?response-content-disposition=attachment%3B%20filename%3D%22poc-f004-replay.py%22%3B%20filename%2A%3DUTF-8%27%27poc-f004-replay.py&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQY2S75XKL%2F20261222%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261222T162608Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEGcaCXVzLXdlc3QtMiJGMEQCHyrjAGss4HKW98CSytUSDsrm1YeRaj5vDM2I5XnAO0oCIQCfA%2ByLlVRQjkbCG%2FFqnZT2TJDlY%2B32TCQc%2BE3amNO3WyrBBQgwEAMaDDAxMzYxOTI3NDg0OSIMAQil5dSqZgpf8w8RKp4F3ruyjdqr1DBCEQcXSjubReMWAPecIUBLfhKknrvJ6%2BvAEHJJN1urHHcFSjIdNnpnzEakxcusp6gTQWM%2Fy6KkzsgnpC59kbuDeuUJnyteeBjV0EAdlXfImxDj2XrBBN0LVKfO%2BzABEhfg5PD1ViOcW0ixI8fB2Cc3Fz2zIa1zjFFKBuztqY2wcEghV%2FuVP2FoiPgVMGBzNCpuI1w0BXTqHStHQ3V1hjhL5RsfI9Psa7zXUeyIrFbjFtGY26pwoihUHnk%2BmY5y%2BZwTxVda0TroNFc3EpzECg5WtCYtEDudAaiys%2FUuAnFreLheYQbHZHDSMoHF4Ag9MLDNOp90NdATz2GJtRnZEgNgt%2FzAtWml0612RB3qv3EpCKCBRpbpUkijknZZFiiZ0tWwYuRa9mJVUW54UJF4OxZ0HuDhAwz19Jj5ABxZsVClUKfbLB%2BDO9nrs4uh%2FD4c544hCZXIzW4kC4b8WAEcBC1qehdd0KpgG8hsxVTeUPlop5iHnwsE5lUAvW8tqDR6dhHxcVkk%2BvQWiwDfTPYUtNhzXTGIeus%2FOeS1DjJ1Lp7T0iRs5y5MM5HGUfeHGBBgFBRjOih5%2FsfaGskVWB9rPts%2BLHzqpwxf2A9UJKOMKycCyjecm967XVGQSACyLu4NrBkv7x21kjydhAR8BpyJOZl%2B7oQ06%2FnUHLX2XPnAh9qg0tX6OfUEAfaGP%2B5McN43k5xxQg3AJBeiFexRpt0f7ulXV6MfkrorXkx6XNl75DeVCPH9vu2Yid6TPXdPg1gIOimCIb%2Fzs3vbQ2mP1GDNvpq5mxKK4hgmr1Q0XyFhCw7pYlsDz3LpHMDQ5fZGQWXogK4icmreGxgABipoupo5p5B9xXYWhPKlGmJTWxbsv5Yg9deReE1LwDCOoKrZBjqjAUR%2FRAgdsAdKorp8px57lqde1uV3fLltgxdywjJy%2FOv3fLiOYy3ebD9GGBHyBet0Jutg5EMEigEnad7ZsfaiGbFwXjFsuCnsHloksLdihfmb0pCeWRZ6obhyrFXrGTaFkOYvURwm1%2BWiDXMBD0zgnF7nQ6ZCitWfPBtUXEMANWQ7nFu6oymTMz0bFsCwXZhXBlawPA4ZEXbQxrzkUsbPKsEqoYE%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=541ebe40efd75929d85f8e6e8c0c5d24d19d6a2007c041c0c65f58cf00a1ed98",
+      "file_size": 8310,
+      "type": "application/x-sh",
+      "moderated": null
+    },
+    {
+      "id": 7133399,
+      "file_name": "F-004-replay-20261029.http",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/cxwji8zm3ort8wesnehpy1czt3yz?response-content-disposition=attachment%3B%20filename%3D%22F-004-replay-20261029.http%22%3B%20filename%2A%3DUTF-8%27%27F-004-replay-20261029.http&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQY2S75XKL%2F20261222%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261222T162608Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEGcaCXVzLXdlc3QtMiJGMEQCHyrjAGss4HKW98CSytUSDsrm1YeRaj5vDM2I5XnAO0oCIQCfA%2ByLlVRQjkbCG%2FFqnZT2TJDlY%2B32TCQc%2BE3amNO3WyrBBQgwEAMaDDAxMzYxOTI3NDg0OSIMAQil5dSqZgpf8w8RKp4F3ruyjdqr1DBCEQcXSjubReMWAPecIUBLfhKknrvJ6%2BvAEHJJN1urHHcFSjIdNnpnzEakxcusp6gTQWM%2Fy6KkzsgnpC59kbuDeuUJnyteeBjV0EAdlXfImxDj2XrBBN0LVKfO%2BzABEhfg5PD1ViOcW0ixI8fB2Cc3Fz2zIa1zjFFKBuztqY2wcEghV%2FuVP2FoiPgVMGBzNCpuI1w0BXTqHStHQ3V1hjhL5RsfI9Psa7zXUeyIrFbjFtGY26pwoihUHnk%2BmY5y%2BZwTxVda0TroNFc3EpzECg5WtCYtEDudAaiys%2FUuAnFreLheYQbHZHDSMoHF4Ag9MLDNOp90NdATz2GJtRnZEgNgt%2FzAtWml0612RB3qv3EpCKCBRpbpUkijknZZFiiZ0tWwYuRa9mJVUW54UJF4OxZ0HuDhAwz19Jj5ABxZsVClUKfbLB%2BDO9nrs4uh%2FD4c544hCZXIzW4kC4b8WAEcBC1qehdd0KpgG8hsxVTeUPlop5iHnwsE5lUAvW8tqDR6dhHxcVkk%2BvQWiwDfTPYUtNhzXTGIeus%2FOeS1DjJ1Lp7T0iRs5y5MM5HGUfeHGBBgFBRjOih5%2FsfaGskVWB9rPts%2BLHzqpwxf2A9UJKOMKycCyjecm967XVGQSACyLu4NrBkv7x21kjydhAR8BpyJOZl%2B7oQ06%2FnUHLX2XPnAh9qg0tX6OfUEAfaGP%2B5McN43k5xxQg3AJBeiFexRpt0f7ulXV6MfkrorXkx6XNl75DeVCPH9vu2Yid6TPXdPg1gIOimCIb%2Fzs3vbQ2mP1GDNvpq5mxKK4hgmr1Q0XyFhCw7pYlsDz3LpHMDQ5fZGQWXogK4icmreGxgABipoupo5p5B9xXYWhPKlGmJTWxbsv5Yg9deReE1LwDCOoKrZBjqjAUR%2FRAgdsAdKorp8px57lqde1uV3fLltgxdywjJy%2FOv3fLiOYy3ebD9GGBHyBet0Jutg5EMEigEnad7ZsfaiGbFwXjFsuCnsHloksLdihfmb0pCeWRZ6obhyrFXrGTaFkOYvURwm1%2BWiDXMBD0zgnF7nQ6ZCitWfPBtUXEMANWQ7nFu6oymTMz0bFsCwXZhXBlawPA4ZEXbQxrzkUsbPKsEqoYE%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=211486b1e26bcd7d0fb4da44aa67847cdbddda1887da8c2c57dafe6f38dbe9f5",
+      "file_size": 13926,
+      "type": "application/octet-stream",
+      "moderated": null
+    },
+    {
+      "id": 7133401,
+      "file_name": "docker-compose.replay.yml",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/ok0v6no86faaq30t97himin0gh1r?response-content-disposition=attachment%3B%20filename%3D%22docker-compose.replay.yml%22%3B%20filename%2A%3DUTF-8%27%27docker-compose.replay.yml&response-content-type=application%2Fyaml&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQY2S75XKL%2F20261222%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261222T162608Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEGcaCXVzLXdlc3QtMiJGMEQCHyrjAGss4HKW98CSytUSDsrm1YeRaj5vDM2I5XnAO0oCIQCfA%2ByLlVRQjkbCG%2FFqnZT2TJDlY%2B32TCQc%2BE3amNO3WyrBBQgwEAMaDDAxMzYxOTI3NDg0OSIMAQil5dSqZgpf8w8RKp4F3ruyjdqr1DBCEQcXSjubReMWAPecIUBLfhKknrvJ6%2BvAEHJJN1urHHcFSjIdNnpnzEakxcusp6gTQWM%2Fy6KkzsgnpC59kbuDeuUJnyteeBjV0EAdlXfImxDj2XrBBN0LVKfO%2BzABEhfg5PD1ViOcW0ixI8fB2Cc3Fz2zIa1zjFFKBuztqY2wcEghV%2FuVP2FoiPgVMGBzNCpuI1w0BXTqHStHQ3V1hjhL5RsfI9Psa7zXUeyIrFbjFtGY26pwoihUHnk%2BmY5y%2BZwTxVda0TroNFc3EpzECg5WtCYtEDudAaiys%2FUuAnFreLheYQbHZHDSMoHF4Ag9MLDNOp90NdATz2GJtRnZEgNgt%2FzAtWml0612RB3qv3EpCKCBRpbpUkijknZZFiiZ0tWwYuRa9mJVUW54UJF4OxZ0HuDhAwz19Jj5ABxZsVClUKfbLB%2BDO9nrs4uh%2FD4c544hCZXIzW4kC4b8WAEcBC1qehdd0KpgG8hsxVTeUPlop5iHnwsE5lUAvW8tqDR6dhHxcVkk%2BvQWiwDfTPYUtNhzXTGIeus%2FOeS1DjJ1Lp7T0iRs5y5MM5HGUfeHGBBgFBRjOih5%2FsfaGskVWB9rPts%2BLHzqpwxf2A9UJKOMKycCyjecm967XVGQSACyLu4NrBkv7x21kjydhAR8BpyJOZl%2B7oQ06%2FnUHLX2XPnAh9qg0tX6OfUEAfaGP%2B5McN43k5xxQg3AJBeiFexRpt0f7ulXV6MfkrorXkx6XNl75DeVCPH9vu2Yid6TPXdPg1gIOimCIb%2Fzs3vbQ2mP1GDNvpq5mxKK4hgmr1Q0XyFhCw7pYlsDz3LpHMDQ5fZGQWXogK4icmreGxgABipoupo5p5B9xXYWhPKlGmJTWxbsv5Yg9deReE1LwDCOoKrZBjqjAUR%2FRAgdsAdKorp8px57lqde1uV3fLltgxdywjJy%2FOv3fLiOYy3ebD9GGBHyBet0Jutg5EMEigEnad7ZsfaiGbFwXjFsuCnsHloksLdihfmb0pCeWRZ6obhyrFXrGTaFkOYvURwm1%2BWiDXMBD0zgnF7nQ6ZCitWfPBtUXEMANWQ7nFu6oymTMz0bFsCwXZhXBlawPA4ZEXbQxrzkUsbPKsEqoYE%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=9fa74274a95980bc7cbdcfce4f9bbe4b51d884c7b9f663a02967ee5a87f538c7",
+      "file_size": 1325,
+      "type": "application/yaml",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-22T13:34:30.499Z",
+  "allow_singular_disclosure_after": -10298.451999129,
+  "singular_disclosure_allowed": true,
+  "vote_count": 2,
+  "voters": [
+    "2026",
+    "notmydaytoday"
+  ],
+  "severity": {
+    "rating": "low",
+    "score": 2.7,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "high",
+      "user_interaction": "none",
+      "scope": "unchanged",
+      "confidentiality": "none",
+      "integrity": "low",
+      "availability": "none"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 173,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/WeblateOrg/weblate",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
