@@ -1,0 +1,171 @@
+{
+  "id": 4130845,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MTMwODQ1",
+  "url": "https://hackerone.com/reports/4130845",
+  "title": "One-Click Privacy Pro Account Takeover via Pending-Navigation Bridge Confusion in DuckDuckGo Android",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "high",
+  "readable_substate": "Resolved",
+  "created_at": "2026-10-20T11:10:41.406Z",
+  "submitted_at": "2026-10-20T11:10:41.924Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "davidbors-snyk",
+    "url": "/davidbors-snyk",
+    "profile_picture_urls": {
+      "small": "/assets/avatars/default-14ffa99f59cd01423c64904352cc130ffcb6a802eadfd11777a54485749e60f2.png"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": false,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 10995,
+    "url": "https://hackerone.com/duckduckgo",
+    "handle": "duckduckgo",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/4mpaehke5u0ubioeqvys0hcesjle/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/4mpaehke5u0ubioeqvys0hcesjle/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "DuckDuckGo",
+      "twitter_handle": "duckduckgo",
+      "website": "https://duckduckgo.com",
+      "about": "Independent online protection company. Get our mobile & desktop browser with protections built-in, including our search engine that doesn’t track you."
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-24T11:36:28.030Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-24T11:36:23.455Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Description\n\nDuckDuckGo Android exposes a content-scope JavaScript bridge that allows trusted web content to call native subscription methods. One of those methods is `subscriptions.getAuthAccessToken`, which returns the logged-in user's live Privacy Pro bearer token.\n\nThe bridge's domain restriction is applied to the current `WebView.url`, not to the origin of the document that actually sent the message. During a top-level navigation, those two values can temporarily describe different security principals: the old attacker document is still executing JavaScript, while `WebView.url` already reflects the destination URL that is being loaded.\n\nThe optimized bridge path captures `registration.webView.url` asynchronously and stores it alongside the queued message:\n\n```kotlin\nval url =\n    if (allowedDomains.isNotEmpty() || jsMessage.featureName in domainRestrictedFeatures) {\n        appCoroutineScope.async(dispatcherProvider.main()) {\n            runCatching { registration.webView.url }.getOrNull()\n        }\n    } else {\n        null\n    }\nif (!inboundQueue.offer(QueuedMessage(registration, jsMessage, url))) {\n    url?.cancel()\n    logcat(WARN) { \"Inbound queue full, dropping ${jsMessage.featureName}.${jsMessage.method}\" }\n    reportOverflow()\n    return\n}\nensureQueueConsumerRunning()\n```\n\n[*content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/messaging/ContentScopeScriptsJsMessaging.kt:185-199*](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/messaging/ContentScopeScriptsJsMessaging.kt#L185-L199)\n\nWhen the queued message is later handled, the bridge authorizes the message against the host from that mutable URL and selects a handler if the handler's allowlist accepts it:\n\n```kotlin\nval jsMessage = queued.jsMessage\nval webView = queued.registration.webView\nval jsMessageCallback = queued.registration.jsMessageCallback\nval host = queued.url?.await()?.toUri()?.host\n\nif (allowedDomains.isNotEmpty() && !isUrlAllowed(allowedDomains, host)) return\n\nif (jsMessage.featureName == \"webEvents\" && jsMessage.method == \"webEvent\") {\n    val nativeData = JSONObject()\n    nativeData.put(\"webViewId\", System.identityHashCode(webView).toString())\n    jsMessage.params.put(\"nativeData\", nativeData)\n}\nif (jsMessage.method == \"addDebugFlag\") {\n    // If method is addDebugFlag, we want to handle it for all features\n    jsMessageCallback.process(\n        featureName = jsMessage.featureName,\n        method = jsMessage.method,\n        id = jsMessage.id,\n        data = jsMessage.params,\n    )\n    return\n}\n\nval handler =\n    handlersByFeatureAndMethod[jsMessage.featureName]\n        ?.get(jsMessage.method)\n        ?.firstNotNullOfOrNull { plugin ->\n            plugin.getJsMessageHandler().takeIf { isUrlAllowed(it.allowedDomains, host) }\n        }\n\nif (handler == null) {\n    jsMessage.id?.let { id -> sendMethodNotFoundError(jsMessage, id, webView) }\n    return\n}\nhandler.process(jsMessage, this, jsMessageCallback)\n```\n\n[*content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/messaging/ContentScopeScriptsJsMessaging.kt:263-297*](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/messaging/ContentScopeScriptsJsMessaging.kt#L263-L297)\n\nThe subscriptions handler explicitly exposes `getAuthAccessToken` and allows the base DuckDuckGo host plus the Duck.ai host:\n\n```kotlin\noverride val allowedDomains: List<String> = listOf(\n    AppUrl.Url.HOST,\n    duckAiHostProvider.getHost(),\n)\n\noverride val featureName: String = \"subscriptions\"\noverride val methods: List<String> = listOf(\n    \"handshake\",\n    \"subscriptionDetails\",\n    \"getAuthAccessToken\",\n    \"getFeatureConfig\",\n    \"backToSettings\",\n    \"openSubscriptionActivation\",\n    \"openSubscriptionPurchase\",\n    \"openSubscriptionUpgrade\",\n)\n```\n\n[*subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/messaging/SubscriptionsContentScopeJsMessageHandler.kt:40-55*](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/messaging/SubscriptionsContentScopeJsMessageHandler.kt#L40-L55)\n\n`AppUrl.Url.HOST` is `duckduckgo.com`, and the helper treats any host with that eTLD+1 as allowed. This means a normal live subdomain such as `r.duckduckgo.com` is also sufficient to satisfy the check. However, to exploit this vulnerability, such a subdomain is not necessary; an attacker can use `duckduckgo.com` as well.\n\n```kotlin\nobject Url {\n    const val HOST = \"duckduckgo.com\"\n}\n```\n\n[*common/common-utils/src/main/java/com/duckduckgo/common/utils/AppUrl.kt:21-22*](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/common/common-utils/src/main/java/com/duckduckgo/common/utils/AppUrl.kt#L21-L22)\n\n```kotlin\nprivate fun isUrlAllowed(\n    allowedDomains: List<String>,\n    url: String?,\n): Boolean {\n    if (allowedDomains.isEmpty()) return true\n    val host = url ?: return false\n    val eTld = host.toTldPlusOne()\n    return allowedDomains.contains(host) || (eTld != null && allowedDomains.contains(eTld))\n}\n```\n\n[*content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/messaging/ContentScopeScriptsJsMessaging.kt:395-403*](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/messaging/ContentScopeScriptsJsMessaging.kt#L395-L403)\n\nOnce the request reaches the subscriptions helper, the native side returns the access token directly:\n\n```kotlin\nprivate suspend fun getAuthAccessTokenData(\n    featureName: String,\n    method: String,\n    id: String,\n): JsCallbackData {\n    val jsonPayload = when (val result = subscriptionsManager.getAccessToken()) {\n        is AccessTokenResult.Success -> JSONObject().apply {\n            put(ACCESS_TOKEN, result.accessToken)\n        }\n\n        is AccessTokenResult.Failure -> JSONObject()\n    }\n\n    return JsCallbackData(jsonPayload, featureName, method, id)\n}\n```\n\n[*subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/messaging/SubscriptionsJSHelper.kt:178-191*](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/messaging/SubscriptionsJSHelper.kt#L178-L191)\n\nThe response is then evaluated back into the registered WebView through the JavaScript callback path. If an attacker page starts a top-level navigation to a `*.duckduckgo.com` domain, there will be a brief period of time before that destination replaces the attacker document. In this period of time, the WebView URL will reflect the pending DuckDuckGo destination while attacker JavaScript is still running. The bridge evaluates its response in that same WebView, so the attacker document receives the privileged response:\n\n```kotlin\noverride fun sendJsResponse(jsRequestResponse: JsRequestResponse, callbackName: String, secret: String, webView: WebView) {\n    val response = buildJsResponse(getMessage(jsRequestResponse), callbackName, secret)\n    sendResponse(response, webView)\n}\n\n@MainThread\nprivate fun sendResponse(response: String, webView: WebView) {\n    appCoroutineScope.launch(dispatcherProvider.main()) {\n        webView.evaluateJavascript(\"javascript:$response\", null)\n    }\n}\n```\n\n[*js-messaging/js-messaging-impl/src/main/java/com/duckduckgo/js/messaging/impl/RealJsMessageHelper.kt:67-76*](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/js-messaging/js-messaging-impl/src/main/java/com/duckduckgo/js/messaging/impl/RealJsMessageHelper.kt#L67-L76)\n\nThe bridge authorizes requests using `registration.webView.url` rather than the origin of the JavaScript document that sent them. The attacker page starts a top-level navigation to a `*.duckduckgo.com` domain and repeatedly calls `subscriptions.getAuthAccessToken` while its document is still running. In the successful run, the native check sees the pending allowlisted DuckDuckGo URL before the attacker document is replaced, and the bearer-token callback returns to that attacker document.\n\nThe same bridge flaw also affects the [Duck.ai Sync token handler](http://Duck.ai). With Duck.ai Sync enabled, `aiChat.getScopedSyncAuthToken` returned an approximately 24-hour `ai_chats`\\-scoped bearer token to the attacker document. The token retrieved encrypted chat records from `/sync/ai_chats` and the matching wrapped private key from `/sync/keys`. Passing the key’s `encrypted_private_key` value caused the [native decryption handler](https://github.com/duckduckgo/Android/blob/b995cd79072613bd49c4b4bb4c9dbfc810bc3e9f/duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/messaging/sync/DecryptWithSyncMasterKeyHandler.kt#L78-L104) to return the private key to attacker-controlled JavaScript during a second pending navigation. The PoC used that key to decrypt the controlled chat’s title and user prompt in plaintext. In a separate guarded run, the same scoped token deleted that canary chat through `/sync/ai_chats/{id}` (HTTP 200); a subsequent Sync read returned zero chats, and the app’s Chats view showed no chats. This attack variant requires Duck.ai Sync and is separate from the Privacy Pro account-takeover path.\n\n## Reproduction Steps / POC\n\nPreconditions:\n\n1. The victim is signed in to DuckDuckGo Privacy Pro / subscriptions in the Android app.  \n2. The victim opens a single attacker-controlled top-level page in DuckDuckGo Android.  \n3. The `duckAISubscriptionMessaging` feature is enabled for the victim. It was enabled in the tested build and is default-on in source.\n\nReproduction steps:\n\n1. Run `python3 poc.py`. This starts the local server and prints a unique link such as `http://10.0.2.2:18080/poc?run=<run-id>`.  \n2. In DuckDuckGo Android, enter the printed link in the address bar and tap Go. The page runs automatically; no further interaction is required.  \n3. The page recovers the randomized bridge interface, callback, and secret. It first calls `subscriptions.getAuthAccessToken` from the attacker origin. The terminal shows `Method not found` and no token for this control request.  \n4. The page then starts a top-level navigation to `https://r.duckduckgo.com/` and repeats the bridge call while the attacker document is still running.  \n5. The terminal shows a bearer-token callback for a `pending-nav-...` request and ends with `VULNERABLE`. The token is redacted in the output. The DuckDuckGo destination doesn’t need to finish loading or appear in the address bar, as the exploit occurs during the pending navigation.\n\nObserved output from the verified run:\n\n```\n[setup   ] version=5.298.1 installer=com.android.vending debuggable=False\n[attacker] JS    subscriptions.getAuthAccessToken control-1792409059487 -> Method not found - control request was denied by the native bridge\n[attacker] JS    subscriptions.getAuthAccessToken control-1792409059487 -> no token - expected denial before navigation\n[attacker] NAV   https://r.duckduckgo.com/ -> pending - old attacker DOM is still executing during trusted navigation\n[attacker] JS    subscriptions.getAuthAccessToken pending-nav-1-1792409060740 -> sent - privileged request issued inside pending-navigation window\n[proof   ] JS    subscriptions.getAuthAccessToken pending-nav-3-1792409060869 -> 200 accessToken=<redacted JWT> - attacker DOM received victim bearer token\n[proof   ] JWT   decoded claims -> sub=<redacted> aud=PrivacyPro lifetime=14400s\nVULNERABLE: pending navigation to an allowed DuckDuckGo host leaks the victim Privacy Pro bearer token to the attacker page.\n```\n\nFollow-on validation against the controlled account showed that a stolen Privacy Pro bearer could read the account email and entitlements, mint a 30-day refresh token, and replace the email binding after confirming an OTP sent to an attacker-controlled mailbox. That mailbox then minted another 30-day session for the same account.\n\n**Video Demo**\n{F7042515}\n\n## Impact\n\nA Privacy Pro subscriber only needs to open an attacker-controlled page in DuckDuckGo Android for the page to receive their live bearer token. This token exposes the account email and entitlements, mints a 30-day refresh token, and allows the email binding to be replaced using only the attacker-controlled mailbox’s OTP. The attacker can then obtain another 30-day session.\n\nIf Duck.ai Sync is enabled, the same bridge flaw can expose an `ai_chats` token. The attacker can use this token to recover a synced canary chat’s title and prompt in plaintext, then delete that chat. DELETE returned HTTP 200, a Sync reread found zero chats, and the app showed an empty Chats view.\n\nWe couldn't get access to saved passwords, bookmarks, general browser or search history, other Sync settings, arbitrary-site cookies, or payment details. The chat token received a `403 insufficient_scope` error from `/sync/credentials`, `/sync/bookmarks`, and `/sync/settings`.\n\n## Suggested Fix\n\nAuthorize sensitive bridge calls against the origin of the document that sent the message, not `webView.url`, which can already reflect a pending navigation while the previous document is still running. Restrict `subscriptions.getAuthAccessToken`, `aiChat.getScopedSyncAuthToken`, and `aiChat.decryptWithSyncMasterKey` to the HTTPS origins that actually need them. Reject subframes unless a feature explicitly requires them, and send responses through a channel bound to the requesting document.\n\nApply this to both bridge transports. AndroidX’s [`WebMessageListener`](https://developer.android.com/reference/androidx/webkit/WebViewCompat.WebMessageListener) supplies `sourceOrigin`, `isMainFrame`, and a sender-bound `replyProxy`; the existing listener currently accepts `*` and discards the origin and frame information. Where the legacy interface cannot authenticate the sender’s origin, disable these sensitive methods on that interface or isolate them from WebViews that display arbitrary pages. A second check of `webView.url` or the randomized bridge secret would not fix the underlying issue.",
+  "weakness": {
+    "id": 26,
+    "name": "Improper Access Control - Generic"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7042515,
+      "file_name": "manual-link-demo.mp4",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/9z41q5ajk790qlm6vxf5eqlcjlnt?response-content-disposition=attachment%3B%20filename%3D%22manual-link-demo.mp4%22%3B%20filename%2A%3DUTF-8%27%27manual-link-demo.mp4&response-content-type=video%2Fmp4&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQR6ZTR6OF%2F20261224%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261224T165837Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEJn%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQDqFgzaXRr1BZkZ17VlDzjiiofBkEsx7%2B9zzjGB25LPBwIgPc8JeCPxTL7Zn2%2Frue27%2BwiI3TpKWGYFjCK2Un%2BUAkoqwQUIYRADGgwwMTM2MTkyNzQ4NDkiDJW2MztwzqyJ8fr5%2FiqeBXq9vhqWc5aXhZkw2p7wfkuNDC0IoVP05nxf%2FlBXoYPmFpSD41ZTpJRjcq1o5Qpug3yOCLWHJjLFh8cJTRuygbM4NNvwjg8E%2Fzi0SBgZggNGQIrfiEdIaHUdzWB1HSBgQVZMvB9EYpO4rWoJ2e14QLwIdN3mHK9acudDgH4TUnQffJUak3pQS6YcDbD6XixvnNGy4jqZ89REfC8tsmHZlyy%2BVup0B8Lv94nHD7GIOstV0cpstv4BExOJhfZx4GNb4KQPcxvwE%2Fyt0XRVC8Tk2RNXl5ZnA3MVdNGmwymczcKeas1%2Bq%2Ffm0RfO1wxtRno39l621b2EmLzb0Iqa0Uh%2B8DUhyBvDVINwEtWtH4%2BccCj4qEWMd02%2BL0i6woLHwVZEmQkPojPLakRdSfC4sUSTpl0wqpJL1yzOD70DgGwhHue5SpwOLsKiCgJ4aOM2LZi7eKDj9b7QLW44tf5qaE3W%2BrHv7C0EUpQqIfJpzCDujkAPxOXBnLCqlWPgtjfD6MD7qJLmOgHxNdgbqquDVt93VVThzD8Xf98lN5tiW6kUGP7wOYeriVhHzGgk7faUpyegHa3kR2zlPiLg70sfkiGfqjvJm2iWm55VPyX4dGoiENf4%2FB7Whaea6SFTzS6Dqq8ZbRlxnpZCxRB7%2F%2BId6AA1QXaAmF6FIQTWQPFvES1yKIK%2FUlKfT4CA8j5tp9UNc%2BKPw4eFwIV%2Fs2ncGn8BTks7dOEgGzffdMHnBJ01vp5gcBwi8SbpkCkQm%2FC6AM6LVXmLbnofi%2F5gnQPjT1imJKT50cGmfc4KFuvzj9z0kkyYKR7qLDg8ozpRqvN%2FTLC7T9RkCQ3rVqqS2QFmClshoUUOHshnkzdTf%2B8DDhDEyETrT2fRbYGXql1a2E%2BTVKzNvjgwx4212QY6ogF5IB%2FDa495b8LZrwNvY8F85LMcdaD1VZCz3tmg57yEg20Z80EWB%2BncGGLOZOxJxBPDlgfcqiTlvuNueYfde6mGm07v4oE5QVeK5AylxMw6AnwYVWfyuODMGyDe1evm7jlyA2htYbMW%2BoOrODHz6vdqNIhzVqOPFojtKtFFpO2DOIFIn%2F516YBZatAGbruB%2FKir1G8XInjiDyn9RyTl2IPlOBI%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=2c529eb36352e3b3e6691bd72b7b82ed5413bce2676fc9d9e51bad5befc285e2",
+      "file_size": 821581,
+      "type": "video/mp4",
+      "moderated": null
+    },
+    {
+      "id": 7042570,
+      "file_name": "poc.py",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/132dn9mfl4klktlrqx6mfi1x1lit?response-content-disposition=attachment%3B%20filename%3D%22poc.py%22%3B%20filename%2A%3DUTF-8%27%27poc.py&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQR6ZTR6OF%2F20261224%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261224T165837Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEJn%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQDqFgzaXRr1BZkZ17VlDzjiiofBkEsx7%2B9zzjGB25LPBwIgPc8JeCPxTL7Zn2%2Frue27%2BwiI3TpKWGYFjCK2Un%2BUAkoqwQUIYRADGgwwMTM2MTkyNzQ4NDkiDJW2MztwzqyJ8fr5%2FiqeBXq9vhqWc5aXhZkw2p7wfkuNDC0IoVP05nxf%2FlBXoYPmFpSD41ZTpJRjcq1o5Qpug3yOCLWHJjLFh8cJTRuygbM4NNvwjg8E%2Fzi0SBgZggNGQIrfiEdIaHUdzWB1HSBgQVZMvB9EYpO4rWoJ2e14QLwIdN3mHK9acudDgH4TUnQffJUak3pQS6YcDbD6XixvnNGy4jqZ89REfC8tsmHZlyy%2BVup0B8Lv94nHD7GIOstV0cpstv4BExOJhfZx4GNb4KQPcxvwE%2Fyt0XRVC8Tk2RNXl5ZnA3MVdNGmwymczcKeas1%2Bq%2Ffm0RfO1wxtRno39l621b2EmLzb0Iqa0Uh%2B8DUhyBvDVINwEtWtH4%2BccCj4qEWMd02%2BL0i6woLHwVZEmQkPojPLakRdSfC4sUSTpl0wqpJL1yzOD70DgGwhHue5SpwOLsKiCgJ4aOM2LZi7eKDj9b7QLW44tf5qaE3W%2BrHv7C0EUpQqIfJpzCDujkAPxOXBnLCqlWPgtjfD6MD7qJLmOgHxNdgbqquDVt93VVThzD8Xf98lN5tiW6kUGP7wOYeriVhHzGgk7faUpyegHa3kR2zlPiLg70sfkiGfqjvJm2iWm55VPyX4dGoiENf4%2FB7Whaea6SFTzS6Dqq8ZbRlxnpZCxRB7%2F%2BId6AA1QXaAmF6FIQTWQPFvES1yKIK%2FUlKfT4CA8j5tp9UNc%2BKPw4eFwIV%2Fs2ncGn8BTks7dOEgGzffdMHnBJ01vp5gcBwi8SbpkCkQm%2FC6AM6LVXmLbnofi%2F5gnQPjT1imJKT50cGmfc4KFuvzj9z0kkyYKR7qLDg8ozpRqvN%2FTLC7T9RkCQ3rVqqS2QFmClshoUUOHshnkzdTf%2B8DDhDEyETrT2fRbYGXql1a2E%2BTVKzNvjgwx4212QY6ogF5IB%2FDa495b8LZrwNvY8F85LMcdaD1VZCz3tmg57yEg20Z80EWB%2BncGGLOZOxJxBPDlgfcqiTlvuNueYfde6mGm07v4oE5QVeK5AylxMw6AnwYVWfyuODMGyDe1evm7jlyA2htYbMW%2BoOrODHz6vdqNIhzVqOPFojtKtFFpO2DOIFIn%2F516YBZatAGbruB%2FKir1G8XInjiDyn9RyTl2IPlOBI%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=8edd164d3d07f2204c46c5ea3262788eb94f3ea90a3a56482a131f822ab3685f",
+      "file_size": 7032,
+      "type": "application/x-sh",
+      "moderated": null
+    },
+    {
+      "id": 7042571,
+      "file_name": "run_poc_demo.py",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/800e8ktew2lltsujftcqpj5y7o6t?response-content-disposition=attachment%3B%20filename%3D%22run_poc_demo.py%22%3B%20filename%2A%3DUTF-8%27%27run_poc_demo.py&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQR6ZTR6OF%2F20261224%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261224T165837Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEJn%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQDqFgzaXRr1BZkZ17VlDzjiiofBkEsx7%2B9zzjGB25LPBwIgPc8JeCPxTL7Zn2%2Frue27%2BwiI3TpKWGYFjCK2Un%2BUAkoqwQUIYRADGgwwMTM2MTkyNzQ4NDkiDJW2MztwzqyJ8fr5%2FiqeBXq9vhqWc5aXhZkw2p7wfkuNDC0IoVP05nxf%2FlBXoYPmFpSD41ZTpJRjcq1o5Qpug3yOCLWHJjLFh8cJTRuygbM4NNvwjg8E%2Fzi0SBgZggNGQIrfiEdIaHUdzWB1HSBgQVZMvB9EYpO4rWoJ2e14QLwIdN3mHK9acudDgH4TUnQffJUak3pQS6YcDbD6XixvnNGy4jqZ89REfC8tsmHZlyy%2BVup0B8Lv94nHD7GIOstV0cpstv4BExOJhfZx4GNb4KQPcxvwE%2Fyt0XRVC8Tk2RNXl5ZnA3MVdNGmwymczcKeas1%2Bq%2Ffm0RfO1wxtRno39l621b2EmLzb0Iqa0Uh%2B8DUhyBvDVINwEtWtH4%2BccCj4qEWMd02%2BL0i6woLHwVZEmQkPojPLakRdSfC4sUSTpl0wqpJL1yzOD70DgGwhHue5SpwOLsKiCgJ4aOM2LZi7eKDj9b7QLW44tf5qaE3W%2BrHv7C0EUpQqIfJpzCDujkAPxOXBnLCqlWPgtjfD6MD7qJLmOgHxNdgbqquDVt93VVThzD8Xf98lN5tiW6kUGP7wOYeriVhHzGgk7faUpyegHa3kR2zlPiLg70sfkiGfqjvJm2iWm55VPyX4dGoiENf4%2FB7Whaea6SFTzS6Dqq8ZbRlxnpZCxRB7%2F%2BId6AA1QXaAmF6FIQTWQPFvES1yKIK%2FUlKfT4CA8j5tp9UNc%2BKPw4eFwIV%2Fs2ncGn8BTks7dOEgGzffdMHnBJ01vp5gcBwi8SbpkCkQm%2FC6AM6LVXmLbnofi%2F5gnQPjT1imJKT50cGmfc4KFuvzj9z0kkyYKR7qLDg8ozpRqvN%2FTLC7T9RkCQ3rVqqS2QFmClshoUUOHshnkzdTf%2B8DDhDEyETrT2fRbYGXql1a2E%2BTVKzNvjgwx4212QY6ogF5IB%2FDa495b8LZrwNvY8F85LMcdaD1VZCz3tmg57yEg20Z80EWB%2BncGGLOZOxJxBPDlgfcqiTlvuNueYfde6mGm07v4oE5QVeK5AylxMw6AnwYVWfyuODMGyDe1evm7jlyA2htYbMW%2BoOrODHz6vdqNIhzVqOPFojtKtFFpO2DOIFIn%2F516YBZatAGbruB%2FKir1G8XInjiDyn9RyTl2IPlOBI%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=2b5bea99282087859ca73af37c2d610107c9950db548285d9a7ad0af8df980f8",
+      "file_size": 11961,
+      "type": "application/x-sh",
+      "moderated": null
+    },
+    {
+      "id": 7042572,
+      "file_name": "duckduckgo-android-pending-nav-token-theft.html",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/i66xgj8fxn2yi0bev1p82d4fx3sg?response-content-disposition=attachment%3B%20filename%3D%22duckduckgo-android-pending-nav-token-theft.html%22%3B%20filename%2A%3DUTF-8%27%27duckduckgo-android-pending-nav-token-theft.html&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQR6ZTR6OF%2F20261224%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261224T165837Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEJn%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQDqFgzaXRr1BZkZ17VlDzjiiofBkEsx7%2B9zzjGB25LPBwIgPc8JeCPxTL7Zn2%2Frue27%2BwiI3TpKWGYFjCK2Un%2BUAkoqwQUIYRADGgwwMTM2MTkyNzQ4NDkiDJW2MztwzqyJ8fr5%2FiqeBXq9vhqWc5aXhZkw2p7wfkuNDC0IoVP05nxf%2FlBXoYPmFpSD41ZTpJRjcq1o5Qpug3yOCLWHJjLFh8cJTRuygbM4NNvwjg8E%2Fzi0SBgZggNGQIrfiEdIaHUdzWB1HSBgQVZMvB9EYpO4rWoJ2e14QLwIdN3mHK9acudDgH4TUnQffJUak3pQS6YcDbD6XixvnNGy4jqZ89REfC8tsmHZlyy%2BVup0B8Lv94nHD7GIOstV0cpstv4BExOJhfZx4GNb4KQPcxvwE%2Fyt0XRVC8Tk2RNXl5ZnA3MVdNGmwymczcKeas1%2Bq%2Ffm0RfO1wxtRno39l621b2EmLzb0Iqa0Uh%2B8DUhyBvDVINwEtWtH4%2BccCj4qEWMd02%2BL0i6woLHwVZEmQkPojPLakRdSfC4sUSTpl0wqpJL1yzOD70DgGwhHue5SpwOLsKiCgJ4aOM2LZi7eKDj9b7QLW44tf5qaE3W%2BrHv7C0EUpQqIfJpzCDujkAPxOXBnLCqlWPgtjfD6MD7qJLmOgHxNdgbqquDVt93VVThzD8Xf98lN5tiW6kUGP7wOYeriVhHzGgk7faUpyegHa3kR2zlPiLg70sfkiGfqjvJm2iWm55VPyX4dGoiENf4%2FB7Whaea6SFTzS6Dqq8ZbRlxnpZCxRB7%2F%2BId6AA1QXaAmF6FIQTWQPFvES1yKIK%2FUlKfT4CA8j5tp9UNc%2BKPw4eFwIV%2Fs2ncGn8BTks7dOEgGzffdMHnBJ01vp5gcBwi8SbpkCkQm%2FC6AM6LVXmLbnofi%2F5gnQPjT1imJKT50cGmfc4KFuvzj9z0kkyYKR7qLDg8ozpRqvN%2FTLC7T9RkCQ3rVqqS2QFmClshoUUOHshnkzdTf%2B8DDhDEyETrT2fRbYGXql1a2E%2BTVKzNvjgwx4212QY6ogF5IB%2FDa495b8LZrwNvY8F85LMcdaD1VZCz3tmg57yEg20Z80EWB%2BncGGLOZOxJxBPDlgfcqiTlvuNueYfde6mGm07v4oE5QVeK5AylxMw6AnwYVWfyuODMGyDe1evm7jlyA2htYbMW%2BoOrODHz6vdqNIhzVqOPFojtKtFFpO2DOIFIn%2F516YBZatAGbruB%2FKir1G8XInjiDyn9RyTl2IPlOBI%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=cc9c1f34beb2ec7433f35db3cbb81a613426e20df3fea5928c50add88cfbf327",
+      "file_size": 31223,
+      "type": "text/html",
+      "moderated": null
+    },
+    {
+      "id": 7042573,
+      "file_name": "server.py",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/l3c101uoshx395igjgnvcdrmq8ds?response-content-disposition=attachment%3B%20filename%3D%22server.py%22%3B%20filename%2A%3DUTF-8%27%27server.py&response-content-type=application%2Fx-sh&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQR6ZTR6OF%2F20261224%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261224T165837Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEJn%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJHMEUCIQDqFgzaXRr1BZkZ17VlDzjiiofBkEsx7%2B9zzjGB25LPBwIgPc8JeCPxTL7Zn2%2Frue27%2BwiI3TpKWGYFjCK2Un%2BUAkoqwQUIYRADGgwwMTM2MTkyNzQ4NDkiDJW2MztwzqyJ8fr5%2FiqeBXq9vhqWc5aXhZkw2p7wfkuNDC0IoVP05nxf%2FlBXoYPmFpSD41ZTpJRjcq1o5Qpug3yOCLWHJjLFh8cJTRuygbM4NNvwjg8E%2Fzi0SBgZggNGQIrfiEdIaHUdzWB1HSBgQVZMvB9EYpO4rWoJ2e14QLwIdN3mHK9acudDgH4TUnQffJUak3pQS6YcDbD6XixvnNGy4jqZ89REfC8tsmHZlyy%2BVup0B8Lv94nHD7GIOstV0cpstv4BExOJhfZx4GNb4KQPcxvwE%2Fyt0XRVC8Tk2RNXl5ZnA3MVdNGmwymczcKeas1%2Bq%2Ffm0RfO1wxtRno39l621b2EmLzb0Iqa0Uh%2B8DUhyBvDVINwEtWtH4%2BccCj4qEWMd02%2BL0i6woLHwVZEmQkPojPLakRdSfC4sUSTpl0wqpJL1yzOD70DgGwhHue5SpwOLsKiCgJ4aOM2LZi7eKDj9b7QLW44tf5qaE3W%2BrHv7C0EUpQqIfJpzCDujkAPxOXBnLCqlWPgtjfD6MD7qJLmOgHxNdgbqquDVt93VVThzD8Xf98lN5tiW6kUGP7wOYeriVhHzGgk7faUpyegHa3kR2zlPiLg70sfkiGfqjvJm2iWm55VPyX4dGoiENf4%2FB7Whaea6SFTzS6Dqq8ZbRlxnpZCxRB7%2F%2BId6AA1QXaAmF6FIQTWQPFvES1yKIK%2FUlKfT4CA8j5tp9UNc%2BKPw4eFwIV%2Fs2ncGn8BTks7dOEgGzffdMHnBJ01vp5gcBwi8SbpkCkQm%2FC6AM6LVXmLbnofi%2F5gnQPjT1imJKT50cGmfc4KFuvzj9z0kkyYKR7qLDg8ozpRqvN%2FTLC7T9RkCQ3rVqqS2QFmClshoUUOHshnkzdTf%2B8DDhDEyETrT2fRbYGXql1a2E%2BTVKzNvjgwx4212QY6ogF5IB%2FDa495b8LZrwNvY8F85LMcdaD1VZCz3tmg57yEg20Z80EWB%2BncGGLOZOxJxBPDlgfcqiTlvuNueYfde6mGm07v4oE5QVeK5AylxMw6AnwYVWfyuODMGyDe1evm7jlyA2htYbMW%2BoOrODHz6vdqNIhzVqOPFojtKtFFpO2DOIFIn%2F516YBZatAGbruB%2FKir1G8XInjiDyn9RyTl2IPlOBI%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=b2c46004cdfb9813be7e41af77c55389bce1ff9547cd81eb3f076d971e69cb17",
+      "file_size": 98140,
+      "type": "application/x-sh",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-24T11:36:23.754Z",
+  "allow_singular_disclosure_after": -19333.28215078,
+  "singular_disclosure_allowed": true,
+  "vote_count": 4,
+  "voters": [
+    "2026",
+    "litobro",
+    "shadowklesh",
+    "henco_1"
+  ],
+  "severity": {
+    "rating": "high",
+    "score": 8.8,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "none",
+      "user_interaction": "required",
+      "scope": "unchanged",
+      "confidentiality": "high",
+      "integrity": "high",
+      "availability": "none"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 16201,
+    "asset_type": "GOOGLE_PLAY_APP_ID",
+    "asset_identifier": "com.duckduckgo.mobile.android",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
