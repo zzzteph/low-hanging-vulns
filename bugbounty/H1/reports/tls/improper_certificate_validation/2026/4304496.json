@@ -1,0 +1,121 @@
+{
+  "id": 4304496,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MzA0NDk2",
+  "url": "https://hackerone.com/reports/4304496",
+  "title": "GnuTLS backend: server-initiated TLS renegotiation is accepted without re-verifying the peer certificate — verified identity swap on an \"established, ",
+  "state": "Closed",
+  "substate": "informative",
+  "severity_rating": "high",
+  "readable_substate": "Informative",
+  "created_at": "2026-12-14T13:02:14.374Z",
+  "submitted_at": "2026-12-14T13:02:14.919Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "mugwort",
+    "url": "/mugwort",
+    "profile_picture_urls": {
+      "small": "/assets/avatars/default-14ffa99f59cd01423c64904352cc130ffcb6a802eadfd11777a54485749e60f2.png"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 35663,
+    "url": "https://hackerone.com/curl",
+    "handle": "curl",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/035/663/2faf4c279d437d64bfda6d23d62ce1833813a4d9_original.png/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/035/663/2faf4c279d437d64bfda6d23d62ce1833813a4d9_original.png/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "curl",
+      "twitter_handle": "",
+      "website": "https://curl.se",
+      "about": "cURL is an Open Source project providing a library and command-line tool doing internet transfers"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": true,
+  "disclosed_at": "2026-12-25T22:08:25.162Z",
+  "bug_reporter_agreed_on_going_public_at": null,
+  "team_member_agreed_on_going_public_at": "2026-12-14T15:20:00.553Z",
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nWhen libcurl is built against GnuTLS, it answers a server's HelloRequest and\ncompletes a second handshake — but never re-runs certificate verification on\nit. `gtls_verifyserver()` is invoked only during the initial connect\n(`lib/vtls/gtls.c:1966`, ssl_connect_3 state). The renegotiation path is:\n\n    gtls_recv → GNUTLS_E_REHANDSHAKE (gtls.c:2208-2217)\n      → gtls_renegotiate() → cf_gtls_handshake() → gnutls_handshake()\n\nNo call to gtls_verifyserver, no comparison of the new peer certificate, no\nhostname re-check. The connection then carries request/response data under a\ncertificate the client never verified.\n\nThis is a divergence unique to the GnuTLS backend: the OpenSSL backend\ncontains no renegotiation handling at all, and wolfSSL/mbedTLS do not drive a\nrehandshake loop (mbedtls only sets an opt-in config flag).\n\n## Steps To Reproduce\n\n1. Build curl with GnuTLS (`--with-gnutls`); force TLS 1.2 (TLS 1.3 forbids\n   renegotiation).\n2. Serve a GnuTLS server whose certificate-retrieval callback returns cert A\n   on the first handshake and a different, self-signed cert B on the second;\n   after reading the HTTP request, call `gnutls_rehandshake()` and loop\n   `gnutls_handshake()`. (~100-line PoC; attached.)\n3. `curl --tls-max 1.2 --cacert ca.crt https://good.example/`\n\n## Result\n\n- Handshake #1: cert A (CN=good.example, CA-signed) — verified,\n  `common name: good.example (matched)`.\n- Server initiates renegotiation → handshake #2: cert B — **self-signed,\n  CN=totally-different.example**.\n- curl accepts the renegotiation, receives `200 OK`, exits 0. Not a single\n  log line mentions the second certificate.\n\nVerified live against libcurl @ b7510ab5 (build with OpenSSL-family and\nGnuTLS backends compared). The same code path is present in release tags\ncurl-8_20_0 through curl-8_24_0 (`gnutls renegotiate` branch at gtls.c\n~line 2208; `gtls_verifyserver` only ever called from `ssl_connect_3`).\n\n## Supporting Material/References\n\n- lib/vtls/gtls.c:2208-2217 (gtls_recv → GNUTLS_E_REHANDSHAKE)\n- lib/vtls/gtls.c:2046-2060 (gtls_renegotiate → cf_gtls_handshake)\n- lib/vtls/gtls.c:1966 (gtls_verifyserver — only reached via ssl_connect_3)\n\n## Report: Bug Bounty / PoC environment\n\n- Build: `cmake -DCURL_USE_GNUTLS=ON` ASan not required to reproduce (logic\n  bug, not memory safety).\n- PoC server: standalone C file (~100 lines, gnutls_certificate_set_\n  retrieve_function2 + gnutls_rehandshake) + 2 test certs + test CA —\n  attached, self-contained, localhost only.\n\n## Impact\n\nAn application that connected to https://good.example/ with full\nverification (default verify, pinned CA) believes every request on that\nconnection is authenticated to good.example's certificate holder. After one\nHelloRequest, the peer can be anyone: the \"verified\" channel now belongs to\nan entity presenting an unrelated, self-signed certificate. Subsequent\nrequest/response data — cookies, Authorization headers, API payloads —\nrides to that principal, and their responses are accepted as authentic.\n\nSecondary: renegotiation is unbounded (no counter/limit/opt-out;\n%DISABLE_SAFE_RENEGOTIATION is absent from the priority strings), so a\nmalicious TLS 1.2 server can force full-handshake CPU loops on the client\n(unauthenticated DoS) on long-lived connections.\n\nConstraints: requires TLS 1.2 and a server-side actor — a network MITM\ncannot inject HelloRequest into a MAC'd record. The threat is \"the endpoint\nI verified is silently replaced\"; post-verification trust is exactly what\ncertificate verification exists to protect. Affects only --with-gnutls\nbuilds.",
+  "weakness": {
+    "id": 28,
+    "name": "Improper Certificate Validation"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7641175,
+      "file_name": "gtls-reneg-poc.zip",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/t5rr11lvsla6jcnf0tu41jlz36qw?response-content-disposition=attachment%3B%20filename%3D%22gtls-reneg-poc.zip%22%3B%20filename%2A%3DUTF-8%27%27gtls-reneg-poc.zip&response-content-type=application%2Fzip&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ543L4VDD%2F20261226%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261226T081944Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEMD%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEaCXVzLXdlc3QtMiJIMEYCIQDeZNcf4VUVJ1wg%2F6zPqO8uLNxQf3SXIw0%2FOEtC4zAnfwIhAN71B%2B9oomHrwKmxgbq%2B%2Bp6pmyfzQ2W4J791Ju7cRR7tKskFCIn%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FwEQAxoMMDEzNjE5Mjc0ODQ5IgyzQQn8w6x9HdciDQkqnQUwpSoC3c0ac3SRhYmuZ0OpFNT0IZNbbVHtEF2aLBvt52waE3Q9SVQ8%2FWpj9rj3RgLfMiluQR1SunQFRt8hDiJvIWJvF1i165tAKnORDXfRlUfxNJ68YOX04%2FlkNkNPgqGpLHq4RzIcmXHymYAUrjUD3V6ZWva8%2B8B5ZNRclWeab6w6QZa64yVkTXFRmGdOrp%2FoEI%2BIkFTBSjA%2FJ7USa8CO9htXBKF7SMRehE7u7wdlcTZdYhhYDibWK5m7nD0OBQ9rTGIjC8ldLhvoSTDwaHRhJoConR1XWAKgf3OK%2BQLboc3QU8uJGpMm0RMaucX6U5qZNzrKZVYvYQV4HiZQNly9p6gujuK6KL%2BnVlinENgLZ5LB9GHTANPNI2qZUEbW7levDm8YgHqs6b08AQ1iX8X3nyuky3475RTGbIf0y0pwmn%2FLOR8WKo7BZDgzhr2lhKz%2Fdo1rH5VDuQOfV3%2FSsR2yH3B%2F%2FD92m9iVacQ6AcKBOU3WENBRDg7X1Kt9ALammwGwyJPBXrFiC%2BQcyBmpaAibvycL53W07rZevFzTLwCArZaFxuWduj7YYKrWi0J3VJJtX2S8ic26K62sP6mfowq6YnjZk1WUn6dfD%2B2be3RHZDrpGBJK7bgGAOTFrk5wBblYSMMV3CMsbeKM2TayQZYdPRx%2FHiYvm0MkBthzHqJ01QV7NaphoOgmfZEjgGZlufZb0%2FDS0fovbs7Y67nt4DmhCSnJBEb6dEUjNdLMBtv%2F%2BFXlw35U1mRAmz%2BHver53VAjT029y8CIYdZX48nbB%2FgRDM825XdP1EhOhwvn0Cn4oQ%2BjZAPY2Ki3Ywzu1ZKcHnY9mWTs6oLbCbPD0Px%2FqTrf%2FLOPeXV8GmorpfGXNIqX7iSitcsQX6bHgZYxH%2FIw4eK92QY6oQFXtcUsziI0Ijzxkzw%2BRJnnBGL1mthgAA6fKuMWiTZdgJvIoG1ehcNgbSAm6QOtY91u9TIdmAmUIFXtYlmgYfOm%2Ftxir%2FwQp7f7SBYlDfXsfXFAKZyMkqgYXBPPuzC9rMzHX6T8CzI6Lj1Bk%2FoPu6v9YuLI7VrEKcPC4x4xmUYx3LmZyKpAffWy1MKHQRiQ1keDNDrtfmpOa%2BkdCIuBuQKlNQ%3D%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=c542cced6aeb4c61145f846b1ce1fd87b370802d969701eb9e5f864dd8392f72",
+      "file_size": 4732,
+      "type": "application/zip",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": null,
+  "vote_count": 0,
+  "voters": [],
+  "severity": {
+    "rating": "high",
+    "author_type": "User"
+  },
+  "structured_scope": {
+    "databaseId": 18844,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/curl/curl",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
