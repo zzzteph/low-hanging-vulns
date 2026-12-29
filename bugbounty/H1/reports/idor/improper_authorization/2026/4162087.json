@@ -1,0 +1,186 @@
+{
+  "id": 4162087,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80MTYyMDg3",
+  "url": "https://hackerone.com/reports/4162087",
+  "title": "Widget instance `type` is never validated: a CMS-Widgets-only admin can place any block class on the storefront, exposing every newsletter subscriber'",
+  "state": "Closed",
+  "substate": "resolved",
+  "severity_rating": "high",
+  "readable_substate": "Resolved",
+  "created_at": "2026-10-31T09:30:19.898Z",
+  "submitted_at": "2026-10-31T09:30:20.395Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "fiskekutteren",
+    "url": "/fiskekutteren",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/7oe61duejg6xti5r4nga7p4m6kpg/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 46502,
+    "url": "https://hackerone.com/openmage",
+    "handle": "openmage",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/gYnpB5DCwUGoEGsybkejTQgs/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/gYnpB5DCwUGoEGsybkejTQgs/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "OpenMage",
+      "twitter_handle": "OpenMageProject",
+      "website": "https://www.openmage.org/",
+      "about": "A community-driven fork of Magento CE"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": true,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": false,
+  "disclosed_at": "2026-12-29T07:53:29.996Z",
+  "bug_reporter_agreed_on_going_public_at": "2026-11-29T07:53:28.638Z",
+  "team_member_agreed_on_going_public_at": null,
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "`Mage_Widget_Adminhtml_Widget_InstanceController` takes the widget-instance `type` straight from the request. It never checks that value against the widget catalog declared in `widget.xml`. `generateLayoutUpdateXml()` then writes `<block type=\"<type>\">` into a frontend layout update. An admin who holds only CMS > Widgets (`cms/widget_instance`) can therefore insert any `Mage_Core_Block_Abstract` class on any or all storefront pages. That includes adminhtml blocks.\n\nThe `adminhtml/newsletter_template_preview` block is one such class. It reads `type`, `text` and `subscriber` from the current HTTP request, loads a newsletter subscriber by the requested primary key, and renders request-supplied template directives against it. Once planted, any anonymous visitor can request `/?type=2&subscriber=N&text={{var subscriber.getEmail()}}…`. Iterating N dumps the whole subscriber base, including each subscriber's confirm code and unsubscribe link. Those records sit behind the `newsletter/subscriber` ACL, which the widget admin does not hold.\n\n## Root cause\n\n- `app/code/core/Mage/Widget/controllers/Adminhtml/Widget/InstanceController.php:68-82`, `_initWidgetInstance()`, calls `$widgetInstance->setType($this->getRequest()->getParam('type'))` with no catalog check.\n- `Mage_Widget_Model_Widget_Instance::isCompleteToCreate()` (Instance.php ~197) only requires `getType() && getPackageTheme()` to be truthy.\n- `_validatePostData()` runs the layout-update validator only when a page group has both a block reference and a template. With the template left empty, no validation happens.\n- The layout validator itself checks namespaces, template attributes and the disallowed Zend-template family, but never the block type class.\n- `generateLayoutUpdateXml()` (Instance.php 505-551) emits the request-supplied type verbatim into `core_layout_update`, which is linked to the frontend package/theme.\n\nThe CMS-content siblings are not affected. The `{{widget type=}}` directive requires a catalog entry (`getXmlElementByType`), and the `{{block type=}}` directive is gated by the `admin_permission_block` allowlist. The widget-instance save path is the one class-selector without an allowlist.\n\n## Steps to reproduce\n\nUse a stock OpenMage v20.19.0 install. All accounts and subscribers below are test data.\n\n1. As superadmin, create role `val4_widget` with only **CMS > Widgets** (resource `admin/cms/widget_instance`). Create user `val4_widget_user` with that role.\n2. For the demonstration, seed three newsletter subscribers: `val4_a@example.invalid`, `val4_b@example.invalid` and `val4_c@example.invalid`.\n3. Log in as `val4_widget_user`. Submit a widget instance to `POST /admin/widget_instance/save/` with:\n   - `type=adminhtml/newsletter_template_preview`\n   - `package=rwd&theme=default`\n   - title, `store_ids[]=0`\n   - one page group: `all_pages`, block reference `content`, template empty\n\n   Response: \"The widget instance has been saved.\"\n   - DB: `widget_instance.instance_type = adminhtml/newsletter_template_preview`\n   - `core_layout_update` (handle `default`): `<reference name=\"content\"><block type=\"adminhtml/newsletter_template_preview\" …/></reference>`\n   - linked to frontend `rwd/default`, store 0\n4. The save marks the `layout` and `block_html` cache types as *invalidated* (`Mage_Widget_Model_Widget_Instance::_invalidateCache()`); it does not clean them. The block appears on the storefront at the next cache refresh. That refresh is the same one every legitimate widget change needs: a full administrator presses \"Flush & Apply Updates\" (System > Cache Management) after the panel shows \"One or more of the Cache Types are invalidated\". In the PoC the superadmin performs that routine refresh. With the layout cache disabled the block is live immediately.\n5. Log out. With no cookies, request:\n   ```\n   GET /?type=2&subscriber=1&text=MARK[{{var subscriber.getEmail()}}|{{var subscriber.getSubscriberConfirmCode()}}|{{var subscriber.getUnsubscriptionLink()}}]KRAM\n   Host: <store>\n   ```\n6. Repeat with `subscriber=2`, `subscriber=3` and so on.\n\n## Proof of concept\n\nUnauthenticated storefront responses (validator run, v20.19.0). Values are from seeded test subscribers.\n\n```\nsubscriber=1 -> MARK[val4_a@example.invalid|e6f54f60887b13a5d7fc112e75554b2d|https://openmage.test/newsletter/subscriber/unsubscribe/id/1/code/e6f54f60887b13a5d7fc112e75554b2d/]KRAM\nsubscriber=2 -> MARK[val4_b@example.invalid|98fe1cf…|…/unsubscribe/id/2/code/98fe1cf…/]KRAM\nsubscriber=3 -> MARK[val4_c@example.invalid|0dd0796…|…/unsubscribe/id/3/code/0dd0796…/]KRAM\n```\n\nAll three match the `newsletter_subscriber` table. The block declares no cache lifetime, so it renders fresh for every request and the parameters are honoured per visitor.\n\nEvidence:\n- `evidence/widget-type-confusion-proofchain.txt`: full chain, DB read-backs and disprove matrix\n- `evidence/widget-type-confusion-http-sub{1,2,3}.html`: raw unauthenticated responses\n- `evidence/widget-type-confusion-request.txt`\n\n### Video\n\n`widget-type-confusion_v20.19.0_network.mp4` (2:52) records the whole chain on a stock OpenMage v20.19.0 with DevTools docked on the Network tab.\n1. The superadmin shows the three test subscribers under Newsletter > Subscribers, and shows the \"CMS Widgets only\" role, whose only granted resource is CMS > Widgets.\n2. An anonymous request with the parameters returns the normal homepage.\n3. The widget-only user picks `adminhtml/newsletter_template_preview` as the widget Type, places it on All Pages / Main Content Area, and saves. Network > Headers shows the type inside the save Request URL and the 302.\n4. After the superadmin's routine \"Flush & Apply Updates\", an anonymous visitor requests `/?subscriber=N` and the page prints each subscriber's e-mail and confirm code.\n\n`widget-type-confusion_patched_network.mp4` runs the same scenario with a type allowlist added to `_initWidgetInstance()`. The unknown type is rejected with \"Wrong widget type specified.\", and after the same cache refresh nothing leaks.\n\nNote: in v20.19.0 the stock widget form posts to `admin/adminhtml_widget_instance/save`, which returns 404. This is an unrelated regression: `Edit::getSaveUrl()` is no longer used by the form container. The video therefore submits the form to the controller's real save route, `widget_instance/save/type/…/package/…/theme/…`, which is the URL `Edit::getSaveUrl()` builds.\n\n## Impact\n\n- **Mass disclosure of subscriber PII to anyone.** After the one-time setup, any visitor can enumerate every newsletter subscriber's e-mail address by sequential id. Guests and customers are both included. The disclosure needs no account and leaves no admin-side trace beyond the widget instance.\n- **Newsletter account actions for every subscriber.** The leaked `subscriber_confirm_code` and the unsubscribe/confirm links let the attacker unsubscribe, or confirm, any subscriber.\n- **Privilege boundary.** The setup actor is a restricted \"content editor\" role. That role has no access to Newsletter > Subscribers or customer data, and the catalog widget types it is meant to use cannot do this. The widget permission becomes a way to publish data from outside its own ACL to the public internet.\n- **Content injection on the store origin.** The request `text` is rendered as HTML. HTMLPurifier and the MaliciousCode filter strip script and event handlers, so I could not get JavaScript to execute. Links, images and formatting survive, which allows phishing content on the trusted store origin.\n- Side effect: if the planted block is hit without an integer `type`, PHP 8 throws a `TypeError` in `Preview.php:26` and the storefront page renders empty. An attacker could use this to blank pages, but it is not scored.\n\nThe root cause is generic, so other request-reading blocks may give further gadgets. `adminhtml/system_email_template_preview` and `adminhtml/newsletter_queue_preview` load records by request `id`. Only the subscriber gadget was demonstrated end to end.\n\nCVSS note: PR:H because the setup needs an authenticated backend user. UI:R because the planted layout goes live at the next routine cache refresh by a full administrator. The CMS-only role cannot trigger that refresh itself. If the layout cache is disabled, UI:N applies (7.6). Scope is changed because the impacted data and actors (anonymous storefront visitors, records behind another ACL) lie outside the widget-management authority. If a CMS-only role is treated as low privilege, PR:L raises the score.\n\n## Suggested remediation\n\n- In `_initWidgetInstance()` / `saveAction()`, reject any `type` that does not resolve through `Mage_Widget_Model_Widget::getWidgetsArray()` / `getXmlElementByType()`. Do the same in `Mage_Widget_Model_Widget_Instance::_beforeSave()` / `isCompleteToCreate()`, so the model cannot persist an unknown type through any path, including the API or extensions.\n- Run the layout-update validator on every generated page-group XML, not only when a template is set.\n- Defence in depth: admin preview blocks should not read request parameters when rendered outside the adminhtml area.\n\n## References\n\n- Not covered by GHSA-hj6w-xrv3-wjj9 (widget instance file injection via the template path), GHSA-v2qw-3rm9-qx3p (layout validator namespace), or GHSA-fqq6-76qg-2r96 (`{{layout}}` block whitelist).\n- No public issue or PR found (searched 2026-10-31).",
+  "weakness": {
+    "id": 124,
+    "name": "Improper Authorization"
+  },
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [
+    {
+      "id": 7148658,
+      "file_name": "widget-type-confusion-http-sub1.html",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/w45wkfir95tfzud31ije8x9f0x3x?response-content-disposition=attachment%3B%20filename%3D%22widget-type-confusion-http-sub1.html%22%3B%20filename%2A%3DUTF-8%27%27widget-type-confusion-http-sub1.html&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4RRZC6HY%2F20261229%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261229T115600Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEAoaCXVzLXdlc3QtMiJGMEQCIGN24vVh7pqYsy%2BelcoCcNBUVgwjVp9DbnaGJnINjPBHAiA%2FMZ12hpZ9P93Srnj9zdCtAZfnWfzZrYJ9zwVLGaDmhCrKBQjT%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIM5vyoXgnNLD%2FpfvkPKp4FbA94KtTaj3rOuB%2BpM9EcGnUENqCLlSYwsOgrMjjiuC%2FiHwR28UUHjmmxNA%2FqnrHICNBDVefnslvsddELY9pR%2Fr5ZHGJitspliXVpuye8%2Fw3B2Yk1KayxjPtiLsZV2K%2FjNRomr3KtzCb2xgWfrMvWa6cxocCduY7I7aUKgCtjGxRayusk2dx8LmpT7E7Ia1aGFzzKDU5tFGbDZ519RqhI%2FKr0YsmO077wR9RI%2Fu%2FQ6eAe25VSHC0bMHyTRFay9d7N6yDHS8HZIKsJbDnKxTSekHamYBrElwBcs2Q6IvSf9DQIV5QCIt4hep9aVkrLDQgOn1W%2B9NEt3qTYoMUhpU97wUn2oGRYJwA0afBcF870T3XlcjY4pQGjGBLahg23cKzT22cso8It7RFFS8hbjZe7sjTYDGEwWNTfFnA53ylbLUGfD%2FcH2yw7bsT2LW0SfTyPErCRGStPtouRW2QR9AOv5YkRaT%2Fau9%2F7xVOO45sCT3ntcCzRQBDFvawzaaRfTFm8NVaa95jGRKN5nt05TTGcYA3WZPQO%2ByGx6%2BsRIrZWaSaM1eV0XyDcFp4O%2FHJdB%2Fs0IsjJ5WH6f9f2zzNUNwuZCZBacVAiH%2FFqyGFpEoxW1BwU6MYVfkxd%2BAdWQ9a9UU8X8wIKk9Bj07PAY%2FocUgqehQxe4Jg2nJo6E6jXh%2F0nlCBkNP8WalFilpqgEQfoLtFJL1wt2edGzQltSHSTxOmzt4PnlAfzjV5uaWKtkO1h10vhRsdkSQraR9n5n9h4PnII3f9VOSwdxIuvsrBlh3CbXrLZ5tAJvZV1N33hW%2F2E3UDoEjopR64V1T9kecMPGtfCawIwGbPTs0h6dpQFvYN5f7cIGKqz5CX%2Fzsv0puPZQqZswey5jk9FImPawX%2FbnjCd%2BM3ZBjqjAdr8caaJ3GtkhWoL8hdadmeGL0iHaWw4LK9qXo6dYFsKh4PyQ%2F4BTVAG4moathKJB4RDiP27yU6%2Fi6fjSRgP7Jk%2BFdzClUIXsaX3W%2BEg99KnUYA0%2Fuif7KqhFjusfetSX81NqlPIdbbZYPpsSvZdGED1rBuPfX3WZuf5XOqr0E7nKOEJZe6e7on2f5yT%2FybV%2FBeSSTHr0LG4FujAUWtl%2BPM1Cdk%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=e593b1627b64aaa9092b3554e01df924cd65b1cb9e29ba28209cb6b5ed2835ad",
+      "file_size": 11414,
+      "type": "text/html",
+      "moderated": null
+    },
+    {
+      "id": 7148659,
+      "file_name": "widget-type-confusion-http-sub2.html",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/tefwx9u3vrwhxqcln1orq2z9cva4?response-content-disposition=attachment%3B%20filename%3D%22widget-type-confusion-http-sub2.html%22%3B%20filename%2A%3DUTF-8%27%27widget-type-confusion-http-sub2.html&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4RRZC6HY%2F20261229%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261229T115600Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEAoaCXVzLXdlc3QtMiJGMEQCIGN24vVh7pqYsy%2BelcoCcNBUVgwjVp9DbnaGJnINjPBHAiA%2FMZ12hpZ9P93Srnj9zdCtAZfnWfzZrYJ9zwVLGaDmhCrKBQjT%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIM5vyoXgnNLD%2FpfvkPKp4FbA94KtTaj3rOuB%2BpM9EcGnUENqCLlSYwsOgrMjjiuC%2FiHwR28UUHjmmxNA%2FqnrHICNBDVefnslvsddELY9pR%2Fr5ZHGJitspliXVpuye8%2Fw3B2Yk1KayxjPtiLsZV2K%2FjNRomr3KtzCb2xgWfrMvWa6cxocCduY7I7aUKgCtjGxRayusk2dx8LmpT7E7Ia1aGFzzKDU5tFGbDZ519RqhI%2FKr0YsmO077wR9RI%2Fu%2FQ6eAe25VSHC0bMHyTRFay9d7N6yDHS8HZIKsJbDnKxTSekHamYBrElwBcs2Q6IvSf9DQIV5QCIt4hep9aVkrLDQgOn1W%2B9NEt3qTYoMUhpU97wUn2oGRYJwA0afBcF870T3XlcjY4pQGjGBLahg23cKzT22cso8It7RFFS8hbjZe7sjTYDGEwWNTfFnA53ylbLUGfD%2FcH2yw7bsT2LW0SfTyPErCRGStPtouRW2QR9AOv5YkRaT%2Fau9%2F7xVOO45sCT3ntcCzRQBDFvawzaaRfTFm8NVaa95jGRKN5nt05TTGcYA3WZPQO%2ByGx6%2BsRIrZWaSaM1eV0XyDcFp4O%2FHJdB%2Fs0IsjJ5WH6f9f2zzNUNwuZCZBacVAiH%2FFqyGFpEoxW1BwU6MYVfkxd%2BAdWQ9a9UU8X8wIKk9Bj07PAY%2FocUgqehQxe4Jg2nJo6E6jXh%2F0nlCBkNP8WalFilpqgEQfoLtFJL1wt2edGzQltSHSTxOmzt4PnlAfzjV5uaWKtkO1h10vhRsdkSQraR9n5n9h4PnII3f9VOSwdxIuvsrBlh3CbXrLZ5tAJvZV1N33hW%2F2E3UDoEjopR64V1T9kecMPGtfCawIwGbPTs0h6dpQFvYN5f7cIGKqz5CX%2Fzsv0puPZQqZswey5jk9FImPawX%2FbnjCd%2BM3ZBjqjAdr8caaJ3GtkhWoL8hdadmeGL0iHaWw4LK9qXo6dYFsKh4PyQ%2F4BTVAG4moathKJB4RDiP27yU6%2Fi6fjSRgP7Jk%2BFdzClUIXsaX3W%2BEg99KnUYA0%2Fuif7KqhFjusfetSX81NqlPIdbbZYPpsSvZdGED1rBuPfX3WZuf5XOqr0E7nKOEJZe6e7on2f5yT%2FybV%2FBeSSTHr0LG4FujAUWtl%2BPM1Cdk%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=d052908c2578d438ea8de1f5ab09387f4187a0c7087af4d0f900ceae76c7e4a8",
+      "file_size": 11414,
+      "type": "text/html",
+      "moderated": null
+    },
+    {
+      "id": 7148660,
+      "file_name": "widget-type-confusion-http-sub3.html",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/9dzn8y2m15ntkqvfmxlw2f0nxa3b?response-content-disposition=attachment%3B%20filename%3D%22widget-type-confusion-http-sub3.html%22%3B%20filename%2A%3DUTF-8%27%27widget-type-confusion-http-sub3.html&response-content-type=application%2Foctet-stream&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4RRZC6HY%2F20261229%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261229T115600Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEAoaCXVzLXdlc3QtMiJGMEQCIGN24vVh7pqYsy%2BelcoCcNBUVgwjVp9DbnaGJnINjPBHAiA%2FMZ12hpZ9P93Srnj9zdCtAZfnWfzZrYJ9zwVLGaDmhCrKBQjT%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIM5vyoXgnNLD%2FpfvkPKp4FbA94KtTaj3rOuB%2BpM9EcGnUENqCLlSYwsOgrMjjiuC%2FiHwR28UUHjmmxNA%2FqnrHICNBDVefnslvsddELY9pR%2Fr5ZHGJitspliXVpuye8%2Fw3B2Yk1KayxjPtiLsZV2K%2FjNRomr3KtzCb2xgWfrMvWa6cxocCduY7I7aUKgCtjGxRayusk2dx8LmpT7E7Ia1aGFzzKDU5tFGbDZ519RqhI%2FKr0YsmO077wR9RI%2Fu%2FQ6eAe25VSHC0bMHyTRFay9d7N6yDHS8HZIKsJbDnKxTSekHamYBrElwBcs2Q6IvSf9DQIV5QCIt4hep9aVkrLDQgOn1W%2B9NEt3qTYoMUhpU97wUn2oGRYJwA0afBcF870T3XlcjY4pQGjGBLahg23cKzT22cso8It7RFFS8hbjZe7sjTYDGEwWNTfFnA53ylbLUGfD%2FcH2yw7bsT2LW0SfTyPErCRGStPtouRW2QR9AOv5YkRaT%2Fau9%2F7xVOO45sCT3ntcCzRQBDFvawzaaRfTFm8NVaa95jGRKN5nt05TTGcYA3WZPQO%2ByGx6%2BsRIrZWaSaM1eV0XyDcFp4O%2FHJdB%2Fs0IsjJ5WH6f9f2zzNUNwuZCZBacVAiH%2FFqyGFpEoxW1BwU6MYVfkxd%2BAdWQ9a9UU8X8wIKk9Bj07PAY%2FocUgqehQxe4Jg2nJo6E6jXh%2F0nlCBkNP8WalFilpqgEQfoLtFJL1wt2edGzQltSHSTxOmzt4PnlAfzjV5uaWKtkO1h10vhRsdkSQraR9n5n9h4PnII3f9VOSwdxIuvsrBlh3CbXrLZ5tAJvZV1N33hW%2F2E3UDoEjopR64V1T9kecMPGtfCawIwGbPTs0h6dpQFvYN5f7cIGKqz5CX%2Fzsv0puPZQqZswey5jk9FImPawX%2FbnjCd%2BM3ZBjqjAdr8caaJ3GtkhWoL8hdadmeGL0iHaWw4LK9qXo6dYFsKh4PyQ%2F4BTVAG4moathKJB4RDiP27yU6%2Fi6fjSRgP7Jk%2BFdzClUIXsaX3W%2BEg99KnUYA0%2Fuif7KqhFjusfetSX81NqlPIdbbZYPpsSvZdGED1rBuPfX3WZuf5XOqr0E7nKOEJZe6e7on2f5yT%2FybV%2FBeSSTHr0LG4FujAUWtl%2BPM1Cdk%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=5cac60aeab1453c4b8ca1fbce72d994601b5a68cb32940bf166412dc9ffaf2df",
+      "file_size": 11414,
+      "type": "text/html",
+      "moderated": null
+    },
+    {
+      "id": 7148661,
+      "file_name": "widget-type-confusion_patched_network.mp4",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/yszzclw478pc04yigqzg5q6mrmhf?response-content-disposition=attachment%3B%20filename%3D%22widget-type-confusion_patched_network.mp4%22%3B%20filename%2A%3DUTF-8%27%27widget-type-confusion_patched_network.mp4&response-content-type=video%2Fmp4&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4RRZC6HY%2F20261229%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261229T115600Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEAoaCXVzLXdlc3QtMiJGMEQCIGN24vVh7pqYsy%2BelcoCcNBUVgwjVp9DbnaGJnINjPBHAiA%2FMZ12hpZ9P93Srnj9zdCtAZfnWfzZrYJ9zwVLGaDmhCrKBQjT%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIM5vyoXgnNLD%2FpfvkPKp4FbA94KtTaj3rOuB%2BpM9EcGnUENqCLlSYwsOgrMjjiuC%2FiHwR28UUHjmmxNA%2FqnrHICNBDVefnslvsddELY9pR%2Fr5ZHGJitspliXVpuye8%2Fw3B2Yk1KayxjPtiLsZV2K%2FjNRomr3KtzCb2xgWfrMvWa6cxocCduY7I7aUKgCtjGxRayusk2dx8LmpT7E7Ia1aGFzzKDU5tFGbDZ519RqhI%2FKr0YsmO077wR9RI%2Fu%2FQ6eAe25VSHC0bMHyTRFay9d7N6yDHS8HZIKsJbDnKxTSekHamYBrElwBcs2Q6IvSf9DQIV5QCIt4hep9aVkrLDQgOn1W%2B9NEt3qTYoMUhpU97wUn2oGRYJwA0afBcF870T3XlcjY4pQGjGBLahg23cKzT22cso8It7RFFS8hbjZe7sjTYDGEwWNTfFnA53ylbLUGfD%2FcH2yw7bsT2LW0SfTyPErCRGStPtouRW2QR9AOv5YkRaT%2Fau9%2F7xVOO45sCT3ntcCzRQBDFvawzaaRfTFm8NVaa95jGRKN5nt05TTGcYA3WZPQO%2ByGx6%2BsRIrZWaSaM1eV0XyDcFp4O%2FHJdB%2Fs0IsjJ5WH6f9f2zzNUNwuZCZBacVAiH%2FFqyGFpEoxW1BwU6MYVfkxd%2BAdWQ9a9UU8X8wIKk9Bj07PAY%2FocUgqehQxe4Jg2nJo6E6jXh%2F0nlCBkNP8WalFilpqgEQfoLtFJL1wt2edGzQltSHSTxOmzt4PnlAfzjV5uaWKtkO1h10vhRsdkSQraR9n5n9h4PnII3f9VOSwdxIuvsrBlh3CbXrLZ5tAJvZV1N33hW%2F2E3UDoEjopR64V1T9kecMPGtfCawIwGbPTs0h6dpQFvYN5f7cIGKqz5CX%2Fzsv0puPZQqZswey5jk9FImPawX%2FbnjCd%2BM3ZBjqjAdr8caaJ3GtkhWoL8hdadmeGL0iHaWw4LK9qXo6dYFsKh4PyQ%2F4BTVAG4moathKJB4RDiP27yU6%2Fi6fjSRgP7Jk%2BFdzClUIXsaX3W%2BEg99KnUYA0%2Fuif7KqhFjusfetSX81NqlPIdbbZYPpsSvZdGED1rBuPfX3WZuf5XOqr0E7nKOEJZe6e7on2f5yT%2FybV%2FBeSSTHr0LG4FujAUWtl%2BPM1Cdk%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=a76bec7ca8cdf1b654a4b030780763259a42acbe9294ad581882f6accfd84dca",
+      "file_size": 7889095,
+      "type": "video/mp4",
+      "moderated": null
+    },
+    {
+      "id": 7148662,
+      "file_name": "widget-type-confusion-proofchain.txt",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/g5y7naqzvhqzy1tsygk757xkkdjc?response-content-disposition=attachment%3B%20filename%3D%22widget-type-confusion-proofchain.txt%22%3B%20filename%2A%3DUTF-8%27%27widget-type-confusion-proofchain.txt&response-content-type=text%2Fplain&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4RRZC6HY%2F20261229%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261229T115600Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEAoaCXVzLXdlc3QtMiJGMEQCIGN24vVh7pqYsy%2BelcoCcNBUVgwjVp9DbnaGJnINjPBHAiA%2FMZ12hpZ9P93Srnj9zdCtAZfnWfzZrYJ9zwVLGaDmhCrKBQjT%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIM5vyoXgnNLD%2FpfvkPKp4FbA94KtTaj3rOuB%2BpM9EcGnUENqCLlSYwsOgrMjjiuC%2FiHwR28UUHjmmxNA%2FqnrHICNBDVefnslvsddELY9pR%2Fr5ZHGJitspliXVpuye8%2Fw3B2Yk1KayxjPtiLsZV2K%2FjNRomr3KtzCb2xgWfrMvWa6cxocCduY7I7aUKgCtjGxRayusk2dx8LmpT7E7Ia1aGFzzKDU5tFGbDZ519RqhI%2FKr0YsmO077wR9RI%2Fu%2FQ6eAe25VSHC0bMHyTRFay9d7N6yDHS8HZIKsJbDnKxTSekHamYBrElwBcs2Q6IvSf9DQIV5QCIt4hep9aVkrLDQgOn1W%2B9NEt3qTYoMUhpU97wUn2oGRYJwA0afBcF870T3XlcjY4pQGjGBLahg23cKzT22cso8It7RFFS8hbjZe7sjTYDGEwWNTfFnA53ylbLUGfD%2FcH2yw7bsT2LW0SfTyPErCRGStPtouRW2QR9AOv5YkRaT%2Fau9%2F7xVOO45sCT3ntcCzRQBDFvawzaaRfTFm8NVaa95jGRKN5nt05TTGcYA3WZPQO%2ByGx6%2BsRIrZWaSaM1eV0XyDcFp4O%2FHJdB%2Fs0IsjJ5WH6f9f2zzNUNwuZCZBacVAiH%2FFqyGFpEoxW1BwU6MYVfkxd%2BAdWQ9a9UU8X8wIKk9Bj07PAY%2FocUgqehQxe4Jg2nJo6E6jXh%2F0nlCBkNP8WalFilpqgEQfoLtFJL1wt2edGzQltSHSTxOmzt4PnlAfzjV5uaWKtkO1h10vhRsdkSQraR9n5n9h4PnII3f9VOSwdxIuvsrBlh3CbXrLZ5tAJvZV1N33hW%2F2E3UDoEjopR64V1T9kecMPGtfCawIwGbPTs0h6dpQFvYN5f7cIGKqz5CX%2Fzsv0puPZQqZswey5jk9FImPawX%2FbnjCd%2BM3ZBjqjAdr8caaJ3GtkhWoL8hdadmeGL0iHaWw4LK9qXo6dYFsKh4PyQ%2F4BTVAG4moathKJB4RDiP27yU6%2Fi6fjSRgP7Jk%2BFdzClUIXsaX3W%2BEg99KnUYA0%2Fuif7KqhFjusfetSX81NqlPIdbbZYPpsSvZdGED1rBuPfX3WZuf5XOqr0E7nKOEJZe6e7on2f5yT%2FybV%2FBeSSTHr0LG4FujAUWtl%2BPM1Cdk%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=b0c6982e352ac0280391dc06956938f1ddde1aa97f6d580677686dff43dac447",
+      "file_size": 3930,
+      "type": "text/plain",
+      "moderated": null
+    },
+    {
+      "id": 7148663,
+      "file_name": "widget-type-confusion-request.txt",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/1icmcvxkrp2j4xywdq2j6xtelvch?response-content-disposition=attachment%3B%20filename%3D%22widget-type-confusion-request.txt%22%3B%20filename%2A%3DUTF-8%27%27widget-type-confusion-request.txt&response-content-type=text%2Fplain&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4RRZC6HY%2F20261229%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261229T115600Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEAoaCXVzLXdlc3QtMiJGMEQCIGN24vVh7pqYsy%2BelcoCcNBUVgwjVp9DbnaGJnINjPBHAiA%2FMZ12hpZ9P93Srnj9zdCtAZfnWfzZrYJ9zwVLGaDmhCrKBQjT%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIM5vyoXgnNLD%2FpfvkPKp4FbA94KtTaj3rOuB%2BpM9EcGnUENqCLlSYwsOgrMjjiuC%2FiHwR28UUHjmmxNA%2FqnrHICNBDVefnslvsddELY9pR%2Fr5ZHGJitspliXVpuye8%2Fw3B2Yk1KayxjPtiLsZV2K%2FjNRomr3KtzCb2xgWfrMvWa6cxocCduY7I7aUKgCtjGxRayusk2dx8LmpT7E7Ia1aGFzzKDU5tFGbDZ519RqhI%2FKr0YsmO077wR9RI%2Fu%2FQ6eAe25VSHC0bMHyTRFay9d7N6yDHS8HZIKsJbDnKxTSekHamYBrElwBcs2Q6IvSf9DQIV5QCIt4hep9aVkrLDQgOn1W%2B9NEt3qTYoMUhpU97wUn2oGRYJwA0afBcF870T3XlcjY4pQGjGBLahg23cKzT22cso8It7RFFS8hbjZe7sjTYDGEwWNTfFnA53ylbLUGfD%2FcH2yw7bsT2LW0SfTyPErCRGStPtouRW2QR9AOv5YkRaT%2Fau9%2F7xVOO45sCT3ntcCzRQBDFvawzaaRfTFm8NVaa95jGRKN5nt05TTGcYA3WZPQO%2ByGx6%2BsRIrZWaSaM1eV0XyDcFp4O%2FHJdB%2Fs0IsjJ5WH6f9f2zzNUNwuZCZBacVAiH%2FFqyGFpEoxW1BwU6MYVfkxd%2BAdWQ9a9UU8X8wIKk9Bj07PAY%2FocUgqehQxe4Jg2nJo6E6jXh%2F0nlCBkNP8WalFilpqgEQfoLtFJL1wt2edGzQltSHSTxOmzt4PnlAfzjV5uaWKtkO1h10vhRsdkSQraR9n5n9h4PnII3f9VOSwdxIuvsrBlh3CbXrLZ5tAJvZV1N33hW%2F2E3UDoEjopR64V1T9kecMPGtfCawIwGbPTs0h6dpQFvYN5f7cIGKqz5CX%2Fzsv0puPZQqZswey5jk9FImPawX%2FbnjCd%2BM3ZBjqjAdr8caaJ3GtkhWoL8hdadmeGL0iHaWw4LK9qXo6dYFsKh4PyQ%2F4BTVAG4moathKJB4RDiP27yU6%2Fi6fjSRgP7Jk%2BFdzClUIXsaX3W%2BEg99KnUYA0%2Fuif7KqhFjusfetSX81NqlPIdbbZYPpsSvZdGED1rBuPfX3WZuf5XOqr0E7nKOEJZe6e7on2f5yT%2FybV%2FBeSSTHr0LG4FujAUWtl%2BPM1Cdk%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=0e8fe27ebf0e90141b1ceaafd47fe3d2eb7885262f8bbc272bb17e13d9415748",
+      "file_size": 220,
+      "type": "text/plain",
+      "moderated": null
+    },
+    {
+      "id": 7148664,
+      "file_name": "widget-type-confusion_v20.19.0_network.mp4",
+      "expiring_url": "https://hackerone-us-west-2-production-attachments.s3.us-west-2.amazonaws.com/ttjn4df3h72mekanzui4z9iblqcn?response-content-disposition=attachment%3B%20filename%3D%22widget-type-confusion_v20.19.0_network.mp4%22%3B%20filename%2A%3DUTF-8%27%27widget-type-confusion_v20.19.0_network.mp4&response-content-type=video%2Fmp4&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAQGK6FURQ4RRZC6HY%2F20261229%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261229T115600Z&X-Amz-Expires=3600&X-Amz-Security-Token=IQoJb3JpZ2luX2VjEAoaCXVzLXdlc3QtMiJGMEQCIGN24vVh7pqYsy%2BelcoCcNBUVgwjVp9DbnaGJnINjPBHAiA%2FMZ12hpZ9P93Srnj9zdCtAZfnWfzZrYJ9zwVLGaDmhCrKBQjT%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8BEAMaDDAxMzYxOTI3NDg0OSIM5vyoXgnNLD%2FpfvkPKp4FbA94KtTaj3rOuB%2BpM9EcGnUENqCLlSYwsOgrMjjiuC%2FiHwR28UUHjmmxNA%2FqnrHICNBDVefnslvsddELY9pR%2Fr5ZHGJitspliXVpuye8%2Fw3B2Yk1KayxjPtiLsZV2K%2FjNRomr3KtzCb2xgWfrMvWa6cxocCduY7I7aUKgCtjGxRayusk2dx8LmpT7E7Ia1aGFzzKDU5tFGbDZ519RqhI%2FKr0YsmO077wR9RI%2Fu%2FQ6eAe25VSHC0bMHyTRFay9d7N6yDHS8HZIKsJbDnKxTSekHamYBrElwBcs2Q6IvSf9DQIV5QCIt4hep9aVkrLDQgOn1W%2B9NEt3qTYoMUhpU97wUn2oGRYJwA0afBcF870T3XlcjY4pQGjGBLahg23cKzT22cso8It7RFFS8hbjZe7sjTYDGEwWNTfFnA53ylbLUGfD%2FcH2yw7bsT2LW0SfTyPErCRGStPtouRW2QR9AOv5YkRaT%2Fau9%2F7xVOO45sCT3ntcCzRQBDFvawzaaRfTFm8NVaa95jGRKN5nt05TTGcYA3WZPQO%2ByGx6%2BsRIrZWaSaM1eV0XyDcFp4O%2FHJdB%2Fs0IsjJ5WH6f9f2zzNUNwuZCZBacVAiH%2FFqyGFpEoxW1BwU6MYVfkxd%2BAdWQ9a9UU8X8wIKk9Bj07PAY%2FocUgqehQxe4Jg2nJo6E6jXh%2F0nlCBkNP8WalFilpqgEQfoLtFJL1wt2edGzQltSHSTxOmzt4PnlAfzjV5uaWKtkO1h10vhRsdkSQraR9n5n9h4PnII3f9VOSwdxIuvsrBlh3CbXrLZ5tAJvZV1N33hW%2F2E3UDoEjopR64V1T9kecMPGtfCawIwGbPTs0h6dpQFvYN5f7cIGKqz5CX%2Fzsv0puPZQqZswey5jk9FImPawX%2FbnjCd%2BM3ZBjqjAdr8caaJ3GtkhWoL8hdadmeGL0iHaWw4LK9qXo6dYFsKh4PyQ%2F4BTVAG4moathKJB4RDiP27yU6%2Fi6fjSRgP7Jk%2BFdzClUIXsaX3W%2BEg99KnUYA0%2Fuif7KqhFjusfetSX81NqlPIdbbZYPpsSvZdGED1rBuPfX3WZuf5XOqr0E7nKOEJZe6e7on2f5yT%2FybV%2FBeSSTHr0LG4FujAUWtl%2BPM1Cdk%3D&X-Amz-SignedHeaders=host&X-Amz-Signature=c5c16ffce6000d1b401d0742c66c210e87b83038d91f9d8acbb9d6cee0ef46c9",
+      "file_size": 9483850,
+      "type": "video/mp4",
+      "moderated": null
+    }
+  ],
+  "allow_singular_disclosure_at": "2026-12-29T07:53:28.840Z",
+  "allow_singular_disclosure_after": -14551.516008833,
+  "singular_disclosure_allowed": true,
+  "vote_count": 3,
+  "voters": [
+    "abdcyber",
+    "hashir14k",
+    "hex00ff00"
+  ],
+  "severity": {
+    "rating": "high",
+    "score": 8.4,
+    "author_type": "User",
+    "metrics": {
+      "attack_vector": "network",
+      "attack_complexity": "low",
+      "privileges_required": "high",
+      "user_interaction": "required",
+      "scope": "changed",
+      "confidentiality": "high",
+      "integrity": "low",
+      "availability": "none"
+    }
+  },
+  "structured_scope": {
+    "databaseId": 47198,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/OpenMage/magento-lts",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
