@@ -1,0 +1,108 @@
+{
+  "id": 4404559,
+  "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC80NDA0NTU5",
+  "url": "https://hackerone.com/reports/4404559",
+  "title": "Cookie bucket scan cutoff bypasses cookie_sort_prio() and evicts newer Secure/__Host- cookies",
+  "state": "Closed",
+  "substate": "not-applicable",
+  "severity_rating": "low",
+  "readable_substate": "N/A",
+  "created_at": "2026-12-31T15:04:34.973Z",
+  "submitted_at": "2026-12-31T15:04:35.171Z",
+  "is_member_of_team?": false,
+  "is_organization_group_member?": false,
+  "is_triager?": false,
+  "reporter": {
+    "disabled": false,
+    "username": "usef0x",
+    "url": "/usef0x",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/ouv52kyd68nu0yvtjsuhdp0jxbm3/0310d38ec7d2e5369a68b98d485ef968a8332e5fbe896c6e25a8bb74657aa775"
+    },
+    "is_me?": false,
+    "cleared": false,
+    "verified": true,
+    "hackerone_triager": false,
+    "hacker_mediation": false
+  },
+  "team": {
+    "id": 35663,
+    "url": "https://hackerone.com/curl",
+    "handle": "curl",
+    "profile_picture_urls": {
+      "small": "https://profile-photos.hackerone-user-content.com/variants/000/035/663/2faf4c279d437d64bfda6d23d62ce1833813a4d9_original.png/324c26e3e97dbf1b7fba89a867e5c1f98baf7f31597ec50d1667c465821fad8c",
+      "medium": "https://profile-photos.hackerone-user-content.com/variants/000/035/663/2faf4c279d437d64bfda6d23d62ce1833813a4d9_original.png/38973c35242c194573a0be49a81d17c030b6e6db028bdb8c8ac1a88c9451beca"
+    },
+    "permissions": [],
+    "submission_state": "open",
+    "default_currency": "usd",
+    "awards_miles": false,
+    "offers_bounties": false,
+    "state": "public_mode",
+    "only_cleared_hackers": false,
+    "pentest_feature_enabled?": false,
+    "pentest_retesting_ends_at": null,
+    "profile": {
+      "name": "curl",
+      "twitter_handle": "",
+      "website": "https://curl.se",
+      "about": "cURL is an Open Source project providing a library and command-line tool doing internet transfers"
+    }
+  },
+  "has_bounty?": false,
+  "can_view_team": true,
+  "can_view_report": true,
+  "is_external_bug": false,
+  "is_published": false,
+  "is_participant": false,
+  "has_collaborators": false,
+  "submitted_by_team_member": false,
+  "submitted_with_assistant": false,
+  "stage": 4,
+  "public": true,
+  "visibility": "full",
+  "cve_ids": [],
+  "singular_disclosure_disabled": true,
+  "disclosed_at": "2027-01-01T23:11:43.237Z",
+  "bug_reporter_agreed_on_going_public_at": null,
+  "team_member_agreed_on_going_public_at": "2026-12-31T17:28:38.952Z",
+  "comments_closed?": false,
+  "facebook_team?": false,
+  "team_private?": false,
+  "vulnerability_information": "## Summary\n\nThere is a one-byte out-of-bounds write in the new quoted-printable encoder fast path in `lib/mime.c`. The fast-path loop only guarantees six bytes of remaining output space, but one branch performs two overlapping 4-byte `memcpy()` calls that together write seven bytes. When exactly six bytes remain, the final NUL byte is written one byte past the caller’s buffer.\n\nThe code comment says the 4-byte copies are intentional for speed, but this branch only advances the output pointer by six bytes, and the fast-path guard does not reserve the extra byte.\n\nThe bug is present in current git master and was introduced by commit `6b8b2748` (`mime: faster mime encoding`, 2026-12-28). It is not present in curl 8.24.0. I could not find an existing GitHub issue, PR, or CVE matching this problem.\n\n## Affected version\n\n```text\ncurl 8.25.0-DEV (Linux x86_64), git master at 0a2915a4\nlibcurl/8.25.0-DEV\n\nIntroduced by: 6b8b2748 (\"mime: faster mime encoding\")\nAffected code: lib/mime.c:680-684, encoder_qp_read()\nReleased versions affected: none found; 8.24.0 does not contain the fast path\n```\n\nReproduced with AddressSanitizer (`-fsanitize=address`) on Linux x86_64.\n\n## Steps To Reproduce\n\nThe bug can be triggered deterministically through libcurl’s internal MIME read path using an exact-size 256-byte output buffer.\n\n### 1. Save the reproducer as `poc.c`\n\n```c\n#include <curl/curl.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n/* Internal libcurl function, available from the static debug library. */\nextern size_t Curl_mime_read(char *buffer, size_t size, size_t nitems,\n                             void *instream);\n\nint main(void)\n{\n  /* Encoder input: 461 bytes. */\n  static const unsigned char runs[] = { 74, 74, 48, 74, 74, 22, 74 };\n  unsigned char data[461];\n  size_t off = 0;\n\n  for(size_t i = 0; i < sizeof(runs); i++) {\n    memset(data + off, 'A', runs[i]);\n    off += runs[i];\n    if(i + 1 < sizeof(runs)) {\n      data[off++] = '\\r';\n      data[off++] = '\\n';\n    }\n  }\n  data[off++] = 0x01;\n  memset(data + off, 'Z', sizeof(data) - off);\n\n  CURL *e = curl_easy_init();\n  curl_mime *outer = curl_mime_init(e);\n  curl_mimepart *top = curl_mime_addpart(outer);\n  curl_mime *inner = curl_mime_init(e);\n  curl_mimepart *part = curl_mime_addpart(inner);\n\n  curl_mime_name(part, \"f\");\n  curl_mime_data(part, (const char *)data, sizeof(data));\n  curl_mime_encoder(part, \"quoted-printable\");\n  curl_mime_subparts(top, inner);\n\n  /* Exact-size output buffer. */\n  char *buf = malloc(256);\n  for(int i = 0; i < 100 && buf; i++) {\n    size_t n = Curl_mime_read(buf, 1, 256, top);\n    fprintf(stderr, \"call %d: %zu\\n\", i, n);\n    if(n == 0 || n == (size_t)-1 || n == (size_t)-2)\n      break;\n  }\n\n  free(buf);\n  curl_mime_free(outer);\n  curl_easy_cleanup(e);\n  return 0;\n}\n```\n\n### 2. Build curl with AddressSanitizer and link the reproducer\n\nUse a static debug build of current master, then link the reproducer against `libcurl-d.a`:\n\n```sh\ncc -fsanitize=address -g -O1 -Iinclude poc.c \\\n   build/lib/libcurl-d.a -lzstd -lpthread -lm -o poc\n\nASAN_OPTIONS=detect_leaks=0 ./poc\n```\n\nAdjust the library path and extra link dependencies according to your build configuration.\n\n### 3. Observed result\n\n```text\ncall 0: 256\n=================================================================\nERROR: AddressSanitizer: unknown-crash\nWRITE of size 4 at 0x...13d\n\n  #0 encoder_qp_read             lib/mime.c:682\n  #1 read_encoded_part_content   lib/mime.c:1037\n  #2 readback_part               lib/mime.c:1157\n  #3 mime_subparts_read          lib/mime.c:1233\n  ...\n  #6 Curl_mime_read              lib/mime.c:1863\n  #7 main                        poc.c:46\n\n0x...140 is located 0 bytes after 256-byte region [0x...040, 0x...140)\n```\n\nThe write begins three bytes before the end of the 256-byte allocation and spans four bytes, ending at the first byte outside the allocation.\n\n## Root cause\n\nIn `encoder_qp_read()`, the fast path is entered with at least six bytes of output space:\n\n```c\n/* lib/mime.c */\nchar *outend = ptr + size;\nchar *outsafe = outend - 5;\n\nwhile(in < insafe && out < outsafe) {\n    ...\n    else if(pos > MAX_ENCODED_LINE_LENGTH - 3 || in[1] != '\\x0D') {\n        memcpy(out, \"\\x3D\\x0D\\x0A\", 4);\n        memcpy(out + 3, qp_esc[c], 4);\n        out += 6;\n        in++;\n        pos = 3;\n    }\n```\n\nBecause `out < outend - 5`, the loop may run when `out == outend - 6`, leaving exactly six bytes.\n\nThe first `memcpy()` writes offsets `0..3`. The second writes `qp_esc[c]`, which is a 4-byte NUL-terminated string, to offsets `3..6`. Together they write seven bytes, even though the logical output is only six bytes (`=\\r\\n` followed by `=XX`). When only six bytes remain, the trailing NUL is written at `out[6]`, one byte past the buffer.\n\nIn my end-to-end HTTP upload test with a normal 16 KB upload buffer, no crash occurred because the encoder was called with sizes such as 16215 and 16372. The direct MIME reproducer above triggers the exact boundary reliably. There is also a stack-buffer path in `cr_mime_read()` (`char tmp[256]` at `lib/mime.c:2290`, used when `blen <= 4`), which could turn the same bug into a stack out-of-bounds write if that path encounters the 256-byte call with matching encoder state.\n\n## Suggested fix\n\nEither make this branch use 3-byte copies:\n\n```diff\n-            memcpy(out, \"\\x3D\\x0D\\x0A\", 4);\n-            memcpy(out + 3, qp_esc[c], 4);\n+            memcpy(out, \"\\x3D\\x0D\\x0A\", 3);\n+            memcpy(out + 3, qp_esc[c], 3);\n```\n\nOr, if the 4-byte copies are kept for performance, reserve seven bytes in the fast path by changing the guard to `out < outend - 6` (and updating the comment accordingly).\n\nA regression test using a 256-byte exact-size buffer with the input above would cover the boundary.\n\n## Impact\n\n## Impact\n\n`encoder_qp_read()` writes a single NUL byte one byte past the end of a caller-supplied output buffer when the quoted-printable fast path reaches the end of that buffer at exactly the wrong alignment.\n\n- **Memory safety:** an out-of-bounds write occurs. The value written is not attacker-controlled in content or length: it is always one NUL byte immediately after the buffer. The consequence depends on what follows the buffer in memory.\n- **Heap path:** if the caller passes an exact-size heap allocation, the NUL can corrupt adjacent heap data or allocator metadata. Depending on the allocator and surrounding allocations, this may be harmless padding, a crash, or memory corruption.\n- **Stack path:** `cr_mime_read()` reads into `char tmp[256]` on the stack when `blen <= 4` (`lib/mime.c:2290`, `lib/mime.c:2329`). If the encoder reaches the boundary condition there, the NUL overwrites one byte past the stack array, potentially corrupting an adjacent local variable or triggering a stack-protector abort. I have not demonstrated a working end-to-end stack exploit.\n- **Availability:** a crash or abort is possible if the write hits unmapped memory, sensitive allocator metadata, or a stack canary. A remote denial-of-service scenario is not proven: my HTTP upload test with normal 16 KB+ upload buffers did not crash because those buffers had spare room.\n- **Scope and attacker model:** the bug requires an application using libcurl’s MIME API with the `quoted-printable` encoder and input that aligns the encoder output to the last six bytes of the available buffer. The crafted input is untrusted file/body data, so applications that encode attacker-supplied content this way could be exposed.\n- **Exposure:** the bug exists only in unreleased git master, introduced by commit `6b8b2748` on 2026-12-28. No released curl version is affected, which substantially limits real-world impact.\n\nOverall, this is a real memory-safety defect and should be fixed, but it is a constrained one-byte NUL overwrite in unreleased code, and I have not shown a reliable crash or exploit through the default HTTP upload path. I would rate its practical severity as **low** until the `tmp[256]` path or a caller using exact-size buffers is shown to be reachable in a deployed configuration.",
+  "original_report_id": null,
+  "original_report_url": null,
+  "attachments": [],
+  "allow_singular_disclosure_at": null,
+  "vote_count": 0,
+  "voters": [],
+  "severity": {
+    "rating": "low",
+    "author_type": "User"
+  },
+  "structured_scope": {
+    "databaseId": 18844,
+    "asset_type": "SOURCE_CODE",
+    "asset_identifier": "https://github.com/curl/curl",
+    "max_severity": "critical"
+  },
+  "abilities": {
+    "assignable_team_members": [],
+    "assignable_team_member_groups": [],
+    "can_view_ave_report?": false
+  },
+  "is_exploit_agent_supported?": false,
+  "is_linear_agent_ui_supported?": false,
+  "summaries": [
+    {
+      "category": "team",
+      "can_view?": true,
+      "can_create?": false
+    },
+    {
+      "category": "researcher",
+      "can_view?": true,
+      "can_create?": false
+    }
+  ]
+}
